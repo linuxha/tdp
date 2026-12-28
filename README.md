@@ -14,6 +14,35 @@ and to the `Waverider` tab of a Google Spreadsheet. See `FSD.md`.
 
 Run the program with `.venv/bin/python tdp.py`.
 
+### Where your settings and credentials go
+
+The `config.ini` and `credentials.json` in the top folder are
+**placeholders** that are committed to git, so the repository shows what
+the files look like. Do not put real values in them. Keep your real files
+in the `t/` folder, which git ignores completely:
+
+    mkdir -p t
+    cp config.ini t/config.ini        # then edit t/config.ini
+    # save your Google key or OAuth client as t/credentials.json
+
+and run with `-c t/config.ini`.
+
+Paths in a config file (`credentials_file`, `token_file`, `[input] file`,
+`local_file`, the log `file`) are relative to **the folder that config file
+is in**. So `credentials_file = credentials.json` in `t/config.ini` means
+`t/credentials.json`, and the OAuth token and log end up in `t/` too. Paths
+given on the command line (`-i`, `--credentials`) are relative to the
+current folder.
+
+To use a different credentials file without editing the config, pass
+`-k` / `--credentials`:
+
+    .venv/bin/python tdp.py -c t/config.ini --credentials ~/keys/tdp-oauth.json
+
+If the program is pointed at the placeholder `credentials.json`, it stops
+with `... is the placeholder file: replace it with your real Google
+credentials`.
+
 ### 2. Create a Google Cloud project and enable the APIs
 
 1. Go to <https://console.cloud.google.com/> and sign in with the Google
@@ -37,10 +66,12 @@ Run the program with `.venv/bin/python tdp.py`.
    Drive folder and the spreadsheet with this address.
 4. Click the service account, open the **Keys** tab, and choose
    **Add key > Create new key > JSON > Create**. A JSON file downloads.
-5. Move that file into this directory and rename it `credentials.json`.
+5. Move that file to `t/credentials.json` (see "Where your settings and
+   credentials go" above).
 
-Keep `credentials.json` private: it is listed in `.gitignore` and must never
-be committed. If it leaks, delete the key in the **Keys** tab and create a
+Keep the key private: the `t/` folder is listed in `.gitignore`, and the
+key must never be committed. Do not overwrite the placeholder
+`credentials.json` in the top folder with it. If it leaks, delete the key in the **Keys** tab and create a
 new one.
 
 > If your organization blocks service-account key creation (the policy
@@ -63,12 +94,12 @@ files. It can only update a file that you create and share with it.
 4. Open the folder and copy its ID from the address bar: in
    `https://drive.google.com/drive/folders/1AbCdEf...` the ID is the part
    after `/folders/`.
-5. Put the ID in `config.ini`:
+5. Put the ID in `t/config.ini`:
 
        [google]
        drive_folder_id = 1AbCdEf...
 
-If you change `radio_name` in `config.ini`, create a matching
+If you change `radio_name` in `t/config.ini`, create a matching
 `<Radio Name>.json` in the folder as well.
 
 Alternatively, put the folder in a **shared drive** (Google Workspace only)
@@ -88,7 +119,7 @@ create the file itself.
 4. Copy the spreadsheet ID from the address bar: in
    `https://docs.google.com/spreadsheets/d/1XyZ.../edit` the ID is the part
    between `/d/` and `/edit`.
-5. Put it in `config.ini`:
+5. Put it in `t/config.ini`:
 
        [google]
        spreadsheet_id = 1XyZ...
@@ -141,18 +172,19 @@ for them when you sign in (`.../auth/drive` and `.../auth/spreadsheets`).
    **Create**.
 3. Click **Download JSON** in the dialog (or the download icon next to the
    client in the list).
-4. Rename the download to `credentials.json` and put it in this directory,
-   replacing the service-account key. Keep a copy of the old key under
-   another name if you may want it back (`credentials-sa.json`, for
-   example; add it to `.gitignore`).
+4. Save the download as `t/credentials.json`, replacing the
+   service-account key. To keep the old key, give one of them another
+   name, for example `t/credentials-sa.json`, and choose between them with
+   `--credentials` or `credentials_file` in `t/config.ini`.
 
 The program tells the two kinds apart by itself: a key file with
 `"type": "service_account"` is a service account; anything else is treated
-as an OAuth client. `credentials.json` is git-ignored; never commit it.
+as an OAuth client. Files in `t/` are git-ignored; never commit real
+credentials.
 
 #### 6c. Sign in once
 
-1. Run the program normally: `.venv/bin/python tdp.py`.
+1. Run the program normally: `.venv/bin/python tdp.py -c t/config.ini`.
 2. It opens your browser at a Google sign-in page (if no browser opens,
    copy the URL it prints). Choose the account you added as a test user.
 3. Google warns **"Google hasn't verified this app"**. This is expected for
@@ -160,7 +192,8 @@ as an OAuth client. `credentials.json` is git-ignored; never commit it.
    tdp (unsafe)**).
 4. Tick both permissions (Drive and Sheets) and click **Continue**. The page
    says the authentication flow has completed; close it.
-5. The program saves the sign-in to `token.json` (git-ignored) and goes on
+5. The program saves the sign-in to `token.json` next to the config file
+   (`t/token.json`, git-ignored) and goes on
    to upload. Later runs reuse `token.json` without a browser.
 
 **On a machine without a browser** (a Raspberry Pi or a server over SSH):
@@ -168,8 +201,9 @@ the sign-in page listens on `localhost:8080` (`oauth_port` in
 `config.ini`). From your desktop, connect with
 `ssh -L 8080:localhost:8080 user@host`, run the program in that session,
 and open the URL it prints in your desktop browser. Alternatively, sign in
-on a desktop machine with the same `credentials.json` and copy the
-resulting `token.json` to the other machine.
+on a desktop machine with the same credentials file and copy the
+resulting `token.json` (saved next to the config file, so `t/token.json`)
+to the same place on the other machine.
 
 #### 6d. Keep the sign-in working
 
@@ -194,7 +228,7 @@ resulting `token.json` to the other machine.
 
 ### 7. Configure and test
 
-Edit `config.ini`:
+Edit `t/config.ini`:
 
 - `[input] file`: the JSONL file to read.
 - `[input] radio_name`: the radio to keep; all others are logged.
@@ -204,9 +238,9 @@ Edit `config.ini`:
 
 Then:
 
-1. `.venv/bin/python tdp.py -n` parses the file and prints the JSON without
+1. `.venv/bin/python tdp.py -c t/config.ini -n` parses the file and prints the JSON without
    contacting Google. Check that the values look right.
-2. `.venv/bin/python tdp.py` uploads. Check that `<Radio Name>.json` in the
+2. `.venv/bin/python tdp.py -c t/config.ini` uploads. Check that `<Radio Name>.json` in the
    Drive folder has the new contents and that the `Waverider` tab is filled.
 
 ### Troubleshooting
@@ -219,11 +253,20 @@ Then:
 | `... API has not been used in project ... or it is disabled` | Enable the Drive or Sheets API (step 2) and wait a minute. |
 | `invalid_grant` | The service-account key was deleted, or (OAuth) the saved sign-in expired. The program signs in again on its own; if that keeps failing, delete `token.json` and run again. |
 | `Access blocked: tdp has not completed the Google verification process` / `access_denied` | (OAuth) The account you signed in with is not a test user: add it (step 6a, point 5) or publish the app (6d). |
-| `redirect_uri_mismatch` or the sign-in page does not load | (OAuth) The client is not a **Desktop app** (recreate it, step 6b), or port 8080 is in use: change `oauth_port` in `config.ini`. |
+| `redirect_uri_mismatch` or the sign-in page does not load | (OAuth) The client is not a **Desktop app** (recreate it, step 6b), or port 8080 is in use: change `oauth_port` in `t/config.ini`. |
+| `... is the placeholder file` | The program read the placeholder `credentials.json`. Run with `-c t/config.ini`, or pass `--credentials` with your real file. |
 
 ## Run
 
-    .venv/bin/python tdp.py              # parse and upload
-    .venv/bin/python tdp.py -n           # dry run: print the JSON, no Google access
-    .venv/bin/python tdp.py -i other.jsonl -r "Meshtastic 202e"
-    .venv/bin/python tdp.py -c other.ini # use another config file
+    .venv/bin/python tdp.py -c t/config.ini              # parse and upload
+    .venv/bin/python tdp.py -c t/config.ini -n           # dry run: print the JSON, no Google access
+    .venv/bin/python tdp.py -c t/config.ini -i other.jsonl -r "Meshtastic 202e"
+    .venv/bin/python tdp.py -c t/config.ini -k other-credentials.json
+
+| Option | Meaning |
+| --- | --- |
+| `-c`, `--config FILE` | Config file (default: `config.ini`, the placeholder). |
+| `-i`, `--input FILE` | JSONL file to read, instead of `[input] file`. |
+| `-r`, `--radio NAME` | Radio Name to keep, instead of `[input] radio_name`. |
+| `-k`, `--credentials FILE` | Google credentials file, instead of `[google] credentials_file`. |
+| `-n`, `--dry-run` | Parse and print the JSON; do not contact Google. |

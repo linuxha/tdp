@@ -163,6 +163,10 @@ def get_credentials(credentials_file, token_file, oauth_port=8080):
     """
     with open(credentials_file, "r", encoding="utf-8") as fh:
         info = json.load(fh)
+    if PLACEHOLDER in json.dumps(info):
+        raise ValueError(
+            f"{credentials_file} is the placeholder file: replace it with your "
+            "real Google credentials, or point to them with --credentials")
 
     if info.get("type") == "service_account":
         from google.oauth2 import service_account
@@ -282,12 +286,24 @@ def write_to_sheet(creds, spreadsheet_id, tab_name, records):
 # Main
 # --------------------------------------------------------------------------
 
-def setup_logging(cfg):
+PLACEHOLDER = "REPLACE_ME"
+
+
+def config_path(cfg, base_dir, section, option, fallback=""):
+    """Read a path from the config; relative paths are taken from base_dir,
+    the folder the config file is in."""
+    value = cfg.get(section, option, fallback=fallback).strip()
+    if value and not os.path.isabs(value):
+        value = os.path.join(base_dir, value)
+    return value
+
+
+def setup_logging(cfg, base_dir):
     level = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(),
                     logging.INFO)
     fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     handlers = [logging.StreamHandler()]
-    log_file = cfg.get("logging", "file", fallback="").strip()
+    log_file = config_path(cfg, base_dir, "logging", "file")
     if log_file:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
@@ -299,6 +315,8 @@ def main(argv=None):
                     help="configuration file (default: config.ini)")
     ap.add_argument("-i", "--input", help="JSONL input file (overrides config)")
     ap.add_argument("-r", "--radio", help="Radio Name to keep (overrides config)")
+    ap.add_argument("-k", "--credentials",
+                    help="Google credentials JSON file (overrides config)")
     ap.add_argument("-n", "--dry-run", action="store_true",
                     help="parse only; print the JSON and do not touch Google")
     args = ap.parse_args(argv)
@@ -307,9 +325,10 @@ def main(argv=None):
     if not cfg.read(args.config, encoding="utf-8"):
         print(f"Cannot read config file {args.config}", file=sys.stderr)
         return 2
-    setup_logging(cfg)
+    base_dir = os.path.dirname(os.path.abspath(args.config))
+    setup_logging(cfg, base_dir)
 
-    input_file = args.input or cfg.get("input", "file")
+    input_file = args.input or config_path(cfg, base_dir, "input", "file")
     radio_name = args.radio or cfg.get("input", "radio_name")
 
     try:
@@ -318,7 +337,7 @@ def main(argv=None):
         log.error("Cannot read %s: %s", input_file, exc)
         return 1
 
-    output_file = cfg.get("output", "local_file", fallback="").strip()
+    output_file = config_path(cfg, base_dir, "output", "local_file")
     if output_file:
         with open(output_file, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
@@ -328,12 +347,18 @@ def main(argv=None):
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0
 
+    credentials_file = args.credentials or config_path(
+        cfg, base_dir, "google", "credentials_file", "credentials.json")
+    token_file = config_path(cfg, base_dir, "google", "token_file", "token.json")
+    log.info("Using Google credentials from %s", credentials_file)
     try:
         creds = get_credentials(
-            cfg.get("google", "credentials_file", fallback="credentials.json"),
-            cfg.get("google", "token_file", fallback="token.json"),
+            credentials_file, token_file,
             cfg.getint("google", "oauth_port", fallback=8080),
         )
+    except (OSError, ValueError) as exc:
+        log.error("Cannot load Google credentials: %s", exc)
+        return 1
     except Exception:
         log.exception("Cannot load Google credentials")
         return 1
