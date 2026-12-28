@@ -28,10 +28,12 @@ in the `t/` folder, which git ignores completely:
 and run with `-c t/config.ini`.
 
 Paths in a config file (`credentials_file`, `token_file`, `[input] file`,
-`local_file`, the log `file`) are relative to **the folder that config file
-is in**. So `credentials_file = credentials.json` in `t/config.ini` means
-`t/credentials.json`, and the OAuth token and log end up in `t/` too. Paths
-given on the command line (`-i`, `--credentials`) are relative to the
+`local_file`) are relative to **the folder that config file is in**. So
+`credentials_file = credentials.json` in `t/config.ini` means
+`t/credentials.json`, and the OAuth token ends up in `t/` too. The log
+`file` is the exception: a relative log path is taken from the current
+folder, so `file = tdp.log` writes `./tdp.log` wherever you run `tdp.py`.
+Paths given on the command line (`-i`, `--credentials`) are relative to the
 current folder.
 
 To use a different credentials file without editing the config, pass

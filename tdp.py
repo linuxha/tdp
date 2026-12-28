@@ -22,6 +22,8 @@ import os
 import re
 import sys
 
+__version__ = "1.0.1"
+
 log = logging.getLogger("tdp")
 
 SCOPES = [
@@ -298,12 +300,14 @@ def config_path(cfg, base_dir, section, option, fallback=""):
     return value
 
 
-def setup_logging(cfg, base_dir):
+def setup_logging(cfg):
     level = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(),
                     logging.INFO)
     fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     handlers = [logging.StreamHandler()]
-    log_file = config_path(cfg, base_dir, "logging", "file")
+    # Unlike the other paths, a relative log file is taken from the current
+    # folder, not the config file's folder, so the log is easy to find.
+    log_file = cfg.get("logging", "file", fallback="").strip()
     if log_file:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
@@ -313,6 +317,8 @@ def setup_logging(cfg, base_dir):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Tide Data Processor")
+    ap.add_argument("-V", "--version", action="version",
+                    version=f"%(prog)s {__version__}")
     ap.add_argument("-c", "--config", default="config.ini",
                     help="configuration file (default: config.ini)")
     ap.add_argument("-i", "--input", help="JSONL input file (overrides config)")
@@ -328,7 +334,8 @@ def main(argv=None):
         print(f"Cannot read config file {args.config}", file=sys.stderr)
         return 2
     base_dir = os.path.dirname(os.path.abspath(args.config))
-    setup_logging(cfg, base_dir)
+    setup_logging(cfg)
+    log.info("tdp %s starting, config %s", __version__, args.config)
 
     input_file = args.input or config_path(cfg, base_dir, "input", "file")
     radio_name = args.radio or cfg.get("input", "radio_name")
