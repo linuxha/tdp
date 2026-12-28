@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Tide Data Processor (tdp).
+
+Reads a JSONL file of radio messages, keeps only those from one configured
+"Radio Name", parses the sensor readings out of each message, and publishes
+the result:
+
+  * to Google Drive as "<Radio Name>.json"
+  * to a tab of a Google Spreadsheet (default tab name: "Waverider")
+
+Messages from any other radio are logged with the logging library.
+Settings live in config.ini (configparser); Google credentials in
+credentials.json.
+"""
+
+import argparse
+import configparser
+import io
+import json
+import logging
+import os
+import re
+import sys
+
+log = logging.getLogger("tdp")
+
+SCOPES = [
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/spreadsheets",
+]
+
+# Columns written to the spreadsheet, in order. The last column, "Data",
+# holds the per-sample readings as a comma-separated list.
+SHEET_COLUMNS = [
+    "Radio Name",
+    "Date/Time",
+    "Message",
+    "Source",
+    "T °C",
+    "P hPa",
+    "Hum",
+    "Average Distance",
+    "SD",
+    "Data",
+]
+# Fields parsed out of the message body.
+PARSED_FIELDS = ["Source", "T °C", "P hPa", "Hum", "Average Distance", "SD"]
+
+_NUM = r"(-?\d+(?:\.\d+)?)"
+RE_TEMP = re.compile(r"^\s*T:\s*" + _NUM, re.IGNORECASE)
+RE_PRESS = re.compile(r"^\s*Press\.?:\s*" + _NUM, re.IGNORECASE)
+RE_HUM = re.compile(r"^\s*Hum\.?:\s*" + _NUM, re.IGNORECASE)
+RE_AVG = re.compile(r"Average Distance:\s*" + _NUM, re.IGNORECASE)
+RE_SD = re.compile(r"\bSD:\s*" + _NUM, re.IGNORECASE)
+RE_SAMPLE = re.compile(r"(\d+)\s+" + _NUM)
+
+
+def to_number(text):
+    """Return an int when the text is a whole number, else a float."""
+    value = float(text)
+    return int(value) if value.is_integer() and "." not in text else value
+
+
+# --------------------------------------------------------------------------
+# Parsing
+# --------------------------------------------------------------------------
+
+def parse_message(message):
+    """Extract the sensor fields from a message body.
+
+    Returns a dict with Source, T °C, P hPa, Hum, Average Distance, SD and
+    data. Fields that are not found are left out.
+    """
+    lines = [ln.strip() for ln in re.split(r"\r?\n|\r", message) if ln.strip()]
+    result = {}
+    if not lines:
+        return result
+
+    result["Source"] = lines[0]
+    samples = []
+
+    for line in lines[1:]:
+        m = RE_TEMP.match(line)
+        if m:
+            result["T °C"] = to_number(m.group(1))
+            continue
+        m = RE_PRESS.match(line)
+        if m:
+            result["P hPa"] = to_number(m.group(1))
+            continue
+        m = RE_HUM.match(line)
+        if m:
+            result["Hum"] = to_number(m.group(1))
+            continue
+        m = RE_AVG.search(line)
+        if m:
+            result["Average Distance"] = to_number(m.group(1))
+            sd = RE_SD.search(line)
+            if sd:
+                result["SD"] = to_number(sd.group(1))
+            continue
+        # Sample line: "0 175, 1 175, 2 175, ..."
+        pairs = RE_SAMPLE.findall(line)
+        if len(pairs) > 1:
+            samples.extend(to_number(v) for _, v in pairs)
+
+    result["data"] = samples
+    return result
+
+
+def process_jsonl(path, radio_name):
+    """Read the JSONL file and return the reformatted records for radio_name."""
+    records = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                log.error("Line %d: invalid JSON (%s): %s", lineno, exc, raw)
+                continue
+            if not isinstance(entry, dict):
+                log.error("Line %d: not a JSON object: %s", lineno, raw)
+                continue
+
+            name = entry.get("Radio Name")
+            if name != radio_name:
+                log.info(
+                    "Line %d: skipped message from %r at %s: %r",
+                    lineno, name, entry.get("Date/Time"), entry.get("Message"),
+                )
+                continue
+
+            record = {
+                "Radio Name": name,
+                "Date/Time": entry.get("Date/Time"),
+                "Message": entry.get("Message", ""),
+            }
+            parsed = parse_message(record["Message"])
+            missing = [k for k in PARSED_FIELDS if k not in parsed]
+            if missing:
+                log.warning("Line %d: fields not found in message: %s",
+                            lineno, ", ".join(missing))
+            record.update(parsed)
+            records.append(record)
+
+    log.info("Kept %d message(s) from %r", len(records), radio_name)
+    return {"data": records}
+
+
+# --------------------------------------------------------------------------
+# Google
+# --------------------------------------------------------------------------
+
+def get_credentials(credentials_file, token_file):
+    """Load Google credentials.
+
+    credentials.json may be either a service-account key or an OAuth
+    client ("installed" app). For an OAuth client the user is asked to
+    sign in once and the token is cached in token_file.
+    """
+    with open(credentials_file, "r", encoding="utf-8") as fh:
+        info = json.load(fh)
+
+    if info.get("type") == "service_account":
+        from google.oauth2 import service_account
+        return service_account.Credentials.from_service_account_info(
+            info, scopes=SCOPES)
+
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    creds = None
+    if token_file and os.path.exists(token_file):
+        creds = Credentials.from_authorized_user_file(token_file, SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            flow = InstalledAppFlow.from_client_secrets_file(
+                credentials_file, SCOPES)
+            creds = flow.run_local_server(port=0)
+        if token_file:
+            with open(token_file, "w", encoding="utf-8") as fh:
+                fh.write(creds.to_json())
+    return creds
+
+
+def upload_to_drive(creds, filename, payload, folder_id=None):
+    """Create or replace filename in Drive (optionally inside folder_id)."""
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseUpload
+
+    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+    body = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+    media = MediaIoBaseUpload(io.BytesIO(body), mimetype="application/json",
+                              resumable=False)
+
+    safe_name = filename.replace("\\", "\\\\").replace("'", "\\'")
+    query = f"name = '{safe_name}' and trashed = false"
+    if folder_id:
+        query += f" and '{folder_id}' in parents"
+    found = drive.files().list(
+        q=query, fields="files(id, name)", spaces="drive",
+        supportsAllDrives=True, includeItemsFromAllDrives=True,
+    ).execute().get("files", [])
+
+    if found:
+        file_id = found[0]["id"]
+        drive.files().update(fileId=file_id, media_body=media,
+                             supportsAllDrives=True).execute()
+        log.info("Updated Drive file %s (id %s)", filename, file_id)
+    else:
+        meta = {"name": filename, "mimeType": "application/json"}
+        if folder_id:
+            meta["parents"] = [folder_id]
+        created = drive.files().create(body=meta, media_body=media,
+                                       fields="id",
+                                       supportsAllDrives=True).execute()
+        file_id = created["id"]
+        log.info("Created Drive file %s (id %s)", filename, file_id)
+    return file_id
+
+
+def records_to_rows(records):
+    """Turn the records into a header row plus one row per record."""
+    rows = [list(SHEET_COLUMNS)]
+    for rec in records:
+        row = [rec.get(col, "") for col in SHEET_COLUMNS[:-1]]
+        row.append(", ".join(str(v) for v in rec.get("data", [])))
+        rows.append(row)
+    return rows
+
+
+def write_to_sheet(creds, spreadsheet_id, tab_name, records):
+    """Replace the data rows of tab_name with the records.
+
+    The tab is matched ignoring case and created if missing. Row 1 is the
+    header; everything below it is cleared and rewritten.
+    """
+    from googleapiclient.discovery import build
+
+    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+    meta = sheets.spreadsheets().get(spreadsheetId=spreadsheet_id,
+                                     fields="sheets.properties.title").execute()
+    titles = [s["properties"]["title"] for s in meta.get("sheets", [])]
+    match = [t for t in titles if t.lower() == tab_name.lower()]
+    if match:
+        tab_name = match[0]
+    else:
+        sheets.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id,
+            body={"requests": [{"addSheet": {"properties": {"title": tab_name}}}]},
+        ).execute()
+        log.info("Created sheet tab %r", tab_name)
+
+    rng = "'" + tab_name.replace("'", "''") + "'"
+    sheets.spreadsheets().values().clear(
+        spreadsheetId=spreadsheet_id, range=rng, body={}).execute()
+    rows = records_to_rows(records)
+    sheets.spreadsheets().values().update(
+        spreadsheetId=spreadsheet_id, range=rng + "!A1",
+        valueInputOption="RAW", body={"values": rows},
+    ).execute()
+    log.info("Wrote %d row(s) to sheet tab %r", len(rows) - 1, tab_name)
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+def setup_logging(cfg):
+    level = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(),
+                    logging.INFO)
+    fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    handlers = [logging.StreamHandler()]
+    log_file = cfg.get("logging", "file", fallback="").strip()
+    if log_file:
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    logging.basicConfig(level=level, format=fmt, handlers=handlers)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Tide Data Processor")
+    ap.add_argument("-c", "--config", default="config.ini",
+                    help="configuration file (default: config.ini)")
+    ap.add_argument("-i", "--input", help="JSONL input file (overrides config)")
+    ap.add_argument("-r", "--radio", help="Radio Name to keep (overrides config)")
+    ap.add_argument("-n", "--dry-run", action="store_true",
+                    help="parse only; print the JSON and do not touch Google")
+    args = ap.parse_args(argv)
+
+    cfg = configparser.ConfigParser(interpolation=None)
+    if not cfg.read(args.config, encoding="utf-8"):
+        print(f"Cannot read config file {args.config}", file=sys.stderr)
+        return 2
+    setup_logging(cfg)
+
+    input_file = args.input or cfg.get("input", "file")
+    radio_name = args.radio or cfg.get("input", "radio_name")
+
+    try:
+        payload = process_jsonl(input_file, radio_name)
+    except OSError as exc:
+        log.error("Cannot read %s: %s", input_file, exc)
+        return 1
+
+    output_file = cfg.get("output", "local_file", fallback="").strip()
+    if output_file:
+        with open(output_file, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+        log.info("Wrote %s", output_file)
+
+    if args.dry_run:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    try:
+        creds = get_credentials(
+            cfg.get("google", "credentials_file", fallback="credentials.json"),
+            cfg.get("google", "token_file", fallback="token.json"),
+        )
+    except Exception:
+        log.exception("Cannot load Google credentials")
+        return 1
+
+    status = 0
+    if cfg.getboolean("google", "upload_drive", fallback=True):
+        try:
+            upload_to_drive(
+                creds, f"{radio_name}.json", payload,
+                cfg.get("google", "drive_folder_id", fallback="").strip() or None,
+            )
+        except Exception as exc:
+            if "storageQuotaExceeded" in str(exc):
+                log.error(
+                    "Drive upload failed: a service account cannot create files. "
+                    "Create '%s.json' yourself in a folder shared with the "
+                    "service account (it will then be updated), use a shared "
+                    "drive, or use an OAuth client in credentials.json.",
+                    radio_name)
+            else:
+                log.exception("Drive upload failed")
+            status = 1
+    if cfg.getboolean("google", "update_sheet", fallback=True):
+        try:
+            write_to_sheet(
+                creds,
+                cfg.get("google", "spreadsheet_id"),
+                cfg.get("google", "sheet_tab", fallback="Waverider"),
+                payload["data"],
+            )
+        except Exception:
+            log.exception("Spreadsheet update failed")
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
