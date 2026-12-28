@@ -154,7 +154,7 @@ def process_jsonl(path, radio_name):
 # Google
 # --------------------------------------------------------------------------
 
-def get_credentials(credentials_file, token_file):
+def get_credentials(credentials_file, token_file, oauth_port=8080):
     """Load Google credentials.
 
     credentials.json may be either a service-account key or an OAuth
@@ -169,6 +169,7 @@ def get_credentials(credentials_file, token_file):
         return service_account.Credentials.from_service_account_info(
             info, scopes=SCOPES)
 
+    from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -178,11 +179,20 @@ def get_credentials(credentials_file, token_file):
         creds = Credentials.from_authorized_user_file(token_file, SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                log.warning("Saved sign-in no longer valid (%s); "
+                            "signing in again", exc)
+                creds = None
         else:
+            creds = None
+        if creds is None:
             flow = InstalledAppFlow.from_client_secrets_file(
                 credentials_file, SCOPES)
-            creds = flow.run_local_server(port=0)
+            log.info("Opening a browser to sign in to Google "
+                     "(listening on localhost:%d)", oauth_port)
+            creds = flow.run_local_server(port=oauth_port)
         if token_file:
             with open(token_file, "w", encoding="utf-8") as fh:
                 fh.write(creds.to_json())
@@ -322,6 +332,7 @@ def main(argv=None):
         creds = get_credentials(
             cfg.get("google", "credentials_file", fallback="credentials.json"),
             cfg.get("google", "token_file", fallback="token.json"),
+            cfg.getint("google", "oauth_port", fallback=8080),
         )
     except Exception:
         log.exception("Cannot load Google credentials")

@@ -101,20 +101,96 @@ data or formulas on this tab; use another tab that refers to it instead.
 
 ### 6. Alternative: OAuth instead of a service account
 
-Use this if you cannot create service-account keys, or want files created
-in your own Drive without the placeholder file.
+With OAuth the program signs in as **you**, so it uses your own Drive
+storage. It can create `<Radio Name>.json` itself, and the Drive folder and
+spreadsheet need no sharing: anything your account can open, the program can
+open. Use this if Drive uploads fail with `storageQuotaExceeded`, or if your
+organization blocks service-account keys.
 
-1. In the Cloud console, go to **APIs & Services > OAuth consent screen**
-   (also shown as **Google Auth Platform**). Choose **External** (or
-   **Internal** for Workspace), fill in the app name and your email, and
-   add your own account under **Test users**.
-2. Go to **APIs & Services > Credentials > Create credentials > OAuth
-   client ID**, choose **Desktop app**, and click **Create**.
-3. Download the JSON and save it here as `credentials.json`.
-4. On the first run a browser window opens; sign in and allow access. The
-   token is saved to `token.json` (also git-ignored) and reused afterwards.
+You need the Cloud project with the Drive and Sheets APIs enabled (step 2).
+Skip steps 3 and 4's sharing; step 5's sharing is not needed either.
 
-With OAuth, no sharing is needed: the program acts as you.
+#### 6a. Configure the OAuth consent screen
+
+In the Cloud console, open **APIs & Services > OAuth consent screen**
+(newer consoles call it **Google Auth Platform**). If it says the platform
+is not configured yet, click **Get started**.
+
+1. **App information:** enter an app name (for example `tdp`) and choose
+   your email as the **User support email**. Click **Next**.
+2. **Audience:** choose **External** for a personal Gmail account, or
+   **Internal** for a Google Workspace account (only people in your
+   organization can sign in). Click **Next**.
+3. **Contact information:** enter your email. Click **Next**.
+4. Agree to the Google API Services User Data Policy and click
+   **Continue**, then **Create**.
+5. For **External** apps only: open **Audience** (or **Test users** on
+   older consoles), click **Add users**, add the Google account you will
+   sign in with, and click **Save**. Only test users can sign in while the
+   app is in **Testing**.
+
+You do not have to add scopes on the **Data access** page: the program asks
+for them when you sign in (`.../auth/drive` and `.../auth/spreadsheets`).
+
+#### 6b. Create the OAuth client (`credentials.json`)
+
+1. Open **APIs & Services > Credentials** (or **Clients** under Google
+   Auth Platform) and click **Create credentials > OAuth client ID** (or
+   **Create client**).
+2. Set **Application type** to **Desktop app**, give it a name, and click
+   **Create**.
+3. Click **Download JSON** in the dialog (or the download icon next to the
+   client in the list).
+4. Rename the download to `credentials.json` and put it in this directory,
+   replacing the service-account key. Keep a copy of the old key under
+   another name if you may want it back (`credentials-sa.json`, for
+   example; add it to `.gitignore`).
+
+The program tells the two kinds apart by itself: a key file with
+`"type": "service_account"` is a service account; anything else is treated
+as an OAuth client. `credentials.json` is git-ignored; never commit it.
+
+#### 6c. Sign in once
+
+1. Run the program normally: `.venv/bin/python tdp.py`.
+2. It opens your browser at a Google sign-in page (if no browser opens,
+   copy the URL it prints). Choose the account you added as a test user.
+3. Google warns **"Google hasn't verified this app"**. This is expected for
+   your own app: click **Continue** (on some screens, **Advanced > Go to
+   tdp (unsafe)**).
+4. Tick both permissions (Drive and Sheets) and click **Continue**. The page
+   says the authentication flow has completed; close it.
+5. The program saves the sign-in to `token.json` (git-ignored) and goes on
+   to upload. Later runs reuse `token.json` without a browser.
+
+**On a machine without a browser** (a Raspberry Pi or a server over SSH):
+the sign-in page listens on `localhost:8080` (`oauth_port` in
+`config.ini`). From your desktop, connect with
+`ssh -L 8080:localhost:8080 user@host`, run the program in that session,
+and open the URL it prints in your desktop browser. Alternatively, sign in
+on a desktop machine with the same `credentials.json` and copy the
+resulting `token.json` to the other machine.
+
+#### 6d. Keep the sign-in working
+
+- While an External app's publishing status is **Testing**, Google expires
+  the saved sign-in after **7 days**. The program then opens the browser to
+  sign in again, which an unattended job (cron) cannot do. To avoid this,
+  open **Audience** and click **Publish app** (status **In production**).
+  For a personal app you do not need to submit it for verification; you
+  will just keep seeing the "unverified app" warning when you sign in.
+- Internal (Workspace) apps do not expire this way.
+- Deleting `token.json`, changing your Google password, or removing the
+  app's access at <https://myaccount.google.com/permissions> also forces
+  a new sign-in.
+
+#### 6e. Drive and Sheets with OAuth
+
+- `drive_folder_id`: the ID of a folder in your Drive (step 4, points 1, 4
+  and 5). The program creates `<Radio Name>.json` there on the first run
+  and updates it afterwards. No placeholder file and no sharing needed.
+  Leave it empty to use the top of My Drive.
+- `spreadsheet_id` and `sheet_tab`: as in step 5, without the sharing.
 
 ### 7. Configure and test
 
@@ -141,7 +217,9 @@ Then:
 | `403` ... `The caller does not have permission` | The folder or spreadsheet is not shared with the service account's email as **Editor**. |
 | `404` ... `Requested entity was not found` | Wrong `spreadsheet_id` or `drive_folder_id`. |
 | `... API has not been used in project ... or it is disabled` | Enable the Drive or Sheets API (step 2) and wait a minute. |
-| `invalid_grant` | The service-account key was deleted, or (OAuth) the token expired: delete `token.json` and run again. |
+| `invalid_grant` | The service-account key was deleted, or (OAuth) the saved sign-in expired. The program signs in again on its own; if that keeps failing, delete `token.json` and run again. |
+| `Access blocked: tdp has not completed the Google verification process` / `access_denied` | (OAuth) The account you signed in with is not a test user: add it (step 6a, point 5) or publish the app (6d). |
+| `redirect_uri_mismatch` or the sign-in page does not load | (OAuth) The client is not a **Desktop app** (recreate it, step 6b), or port 8080 is in use: change `oauth_port` in `config.ini`. |
 
 ## Run
 
