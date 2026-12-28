@@ -307,6 +307,8 @@ def setup_logging(cfg, base_dir):
     if log_file:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
+    # The OAuth sign-in library logs the one-time sign-in code at INFO.
+    logging.getLogger("google_auth_oauthlib").setLevel(logging.WARNING)
 
 
 def main(argv=None):
