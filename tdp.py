@@ -21,8 +21,9 @@ import logging
 import os
 import re
 import sys
+import time
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 log = logging.getLogger("tdp")
 
@@ -149,7 +150,14 @@ def process_jsonl(path, radio_name):
             records.append(record)
 
     log.info("Kept %d message(s) from %r", len(records), radio_name)
-    return {"data": records}
+    # When this file was made: Unix time and the same moment as local
+    # date and time text (asctime format, e.g. "Mon Dec 28 17:02:58 2026").
+    now = time.time()
+    return {
+        "Timestamp": int(now),
+        "Date/Time": time.asctime(time.localtime(now)),
+        "data": records,
+    }
 
 
 # --------------------------------------------------------------------------
