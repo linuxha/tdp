@@ -23,7 +23,7 @@ import re
 import sys
 import time
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 log = logging.getLogger("tdp")
 
@@ -50,11 +50,12 @@ SHEET_COLUMNS = [
 PARSED_FIELDS = ["Source", "T °C", "P hPa", "Hum", "Average Distance", "SD"]
 
 _NUM = r"(-?\d+(?:\.\d+)?)"
-RE_TEMP = re.compile(r"^\s*T:\s*" + _NUM, re.IGNORECASE)
-RE_PRESS = re.compile(r"^\s*Press\.?:\s*" + _NUM, re.IGNORECASE)
-RE_HUM = re.compile(r"^\s*Hum\.?:\s*" + _NUM, re.IGNORECASE)
-RE_AVG = re.compile(r"Average Distance:\s*" + _NUM, re.IGNORECASE)
-RE_SD = re.compile(r"\bSD:\s*" + _NUM, re.IGNORECASE)
+
+RE_TEMP   = re.compile(r"^\s*T:\s*" + _NUM, re.IGNORECASE)
+RE_PRESS  = re.compile(r"^\s*Press\.?:\s*" + _NUM, re.IGNORECASE)
+RE_HUM    = re.compile(r"^\s*Hum\.?:\s*" + _NUM, re.IGNORECASE)
+RE_AVG    = re.compile(r"Average Distance:\s*" + _NUM, re.IGNORECASE)
+RE_SD     = re.compile(r"\bSD:\s*" + _NUM, re.IGNORECASE)
 RE_SAMPLE = re.compile(r"(\d+)\s+" + _NUM)
 
 
@@ -153,6 +154,7 @@ def process_jsonl(path, radio_name):
     # When this file was made: Unix time and the same moment as local
     # date and time text (asctime format, e.g. "Mon Dec 28 17:02:58 2026").
     now = time.time()
+
     return {
         "Timestamp": int(now),
         "Date/Time": time.asctime(time.localtime(now)),
@@ -303,28 +305,35 @@ def config_path(cfg, base_dir, section, option, fallback=""):
     """Read a path from the config; relative paths are taken from base_dir,
     the folder the config file is in."""
     value = cfg.get(section, option, fallback=fallback).strip()
+
     if value and not os.path.isabs(value):
         value = os.path.join(base_dir, value)
-    return value
+    #
 
+    return value
+#
 
 def setup_logging(cfg):
-    level = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(),
-                    logging.INFO)
-    fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    level    = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(), logging.INFO)
+    fmt      = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     handlers = [logging.StreamHandler()]
+
     # Unlike the other paths, a relative log file is taken from the current
     # folder, not the config file's folder, so the log is easy to find.
     log_file = cfg.get("logging", "file", fallback="").strip()
+
     if log_file:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    #
+
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
     # The OAuth sign-in library logs the one-time sign-in code at INFO.
     logging.getLogger("google_auth_oauthlib").setLevel(logging.WARNING)
-
+#
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Tide Data Processor")
+
     ap.add_argument("-V", "--version", action="version",
                     version=f"%(prog)s {__version__}")
     ap.add_argument("-c", "--config", default="config.ini",
@@ -338,9 +347,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     cfg = configparser.ConfigParser(interpolation=None)
+
     if not cfg.read(args.config, encoding="utf-8"):
         print(f"Cannot read config file {args.config}", file=sys.stderr)
         return 2
+    #
+
     base_dir = os.path.dirname(os.path.abspath(args.config))
     setup_logging(cfg)
     log.info("tdp %s starting, config %s", __version__, args.config)
@@ -353,21 +365,27 @@ def main(argv=None):
     except OSError as exc:
         log.error("Cannot read %s: %s", input_file, exc)
         return 1
+    #
 
-    output_file = config_path(cfg, base_dir, "output", "local_file")
+    # Like the log file, a relative local_file is taken from the current
+    # folder, not the config file's folder.
+    output_file = cfg.get("output", "local_file", fallback="").strip()
     if output_file:
         with open(output_file, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
         log.info("Wrote %s", output_file)
+    #
 
     if args.dry_run:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0
+    #
 
     credentials_file = args.credentials or config_path(
         cfg, base_dir, "google", "credentials_file", "credentials.json")
     token_file = config_path(cfg, base_dir, "google", "token_file", "token.json")
     log.info("Using Google credentials from %s", credentials_file)
+    
     try:
         creds = get_credentials(
             credentials_file, token_file,
@@ -379,8 +397,10 @@ def main(argv=None):
     except Exception:
         log.exception("Cannot load Google credentials")
         return 1
+    #
 
     status = 0
+
     if cfg.getboolean("google", "upload_drive", fallback=True):
         try:
             upload_to_drive(
@@ -397,7 +417,12 @@ def main(argv=None):
                     radio_name)
             else:
                 log.exception("Drive upload failed")
+            #
+
             status = 1
+        #
+    #
+
     if cfg.getboolean("google", "update_sheet", fallback=True):
         try:
             write_to_sheet(
@@ -409,8 +434,12 @@ def main(argv=None):
         except Exception:
             log.exception("Spreadsheet update failed")
             status = 1
-    return status
+        #
+    #
 
+    return status
+#
 
 if __name__ == "__main__":
     sys.exit(main())
+#
