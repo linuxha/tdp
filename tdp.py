@@ -23,7 +23,7 @@ import re
 import sys
 import time
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 log = logging.getLogger("tdp")
 
@@ -137,10 +137,21 @@ def process_jsonl(path, radio_name):
                 )
                 continue
 
+            message = entry.get("Message")
+            if not isinstance(message, str):
+                # Missing, null or not text: nothing to parse.
+                log.warning("Line %d: skipped message from %r at %s: "
+                            "Message is %s, not text",
+                            lineno, name, entry.get("Date/Time"),
+                            "missing" if "Message" not in entry else
+                            "null" if message is None else
+                            type(message).__name__)
+                continue
+
             record = {
                 "Radio Name": name,
                 "Date/Time": entry.get("Date/Time"),
-                "Message": entry.get("Message", ""),
+                "Message": message,
             }
             parsed = parse_message(record["Message"])
             missing = [k for k in PARSED_FIELDS if k not in parsed]

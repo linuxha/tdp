@@ -119,9 +119,8 @@ Ordered by impact.
 | The log `file` folder doesn't exist | `FileNotFoundError` before logging starts |
 | `-i` and `[input] file` are both empty | `open('')` error, logged as "Cannot read" (acceptable) |
 
-`entry.get("Message", "")` only supplies the default when the key is
-missing, not when its value is `null`. Use `entry.get("Message") or ""`
-and check that it is a string.
+Fixed in 1.0.4: a kept message whose `Message` is missing, `null` or not
+text is now skipped with a warning instead of stopping the run.
 
 ### 6.2 A failed update can leave the Sheet empty
 
@@ -217,7 +216,7 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 
 | Priority | Action |
 | --- | --- |
-| High | Handle `null`/non-text `Message` and the other crash cases in 6.1 |
+| High | Handle the remaining crash cases in 6.1 (`null` `Message` fixed in 1.0.4) |
 | High | Make the Sheet update safe from a failed write (6.2) |
 | High | Filter or flag test messages and out-of-range values (6.3) |
 | Medium | Write `token.json` with mode 0600; consider `drive.file` scope (6.6) |
