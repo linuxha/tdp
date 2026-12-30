@@ -26,7 +26,8 @@ The requirements are in `FSD.md`, and setup and use are in `README.md`.
 | --- | --- |
 | `tdp.py` | The whole program (about 440 lines). |
 | `config.ini`, `credentials.json` | Committed placeholders that show the file format. |
-| `t/` | Real config, credentials, token and test data. Ignored by git. |
+| `~/.tdp/` | Since 2.0.0: real config, credentials, token, log and local copy (`-d` to change). |
+| `t/` | Test data, and the real files before 2.0.0. Ignored by git. |
 | `requirements.txt` | Three Google libraries, without pinned versions. |
 | `FSD.md`, `README.md`, `LICENSE` | Specification, user guide, licence. |
 
@@ -92,7 +93,7 @@ Observations:
 - **Small and readable.** It is one file with clear sections and no
   framework.
 - **Safe defaults.** `--dry-run` never contacts Google. Real credentials
-  are kept in the git-ignored `t/`, and the program refuses to run with the
+  are kept outside the repository (`~/.tdp` since 2.0.0), and the program refuses to run with the
   placeholder credentials file.
 - **Tolerant parsing.** Bad JSON lines, non-object lines and missing
   fields are logged and skipped. One bad line doesn't stop the run.
@@ -110,18 +111,22 @@ Observations:
 
 Ordered by impact.
 
-### 6.1 The program can crash with a traceback
+### 6.1 The program could crash with a traceback (fixed in 1.0.4 and 1.0.7)
 
-| Situation | Result |
-| --- | --- |
-| A kept message has `"Message": null` or a number | `re.split` raises `TypeError`, and the whole run stops |
-| `[input] radio_name` is missing from the config | `NoOptionError` traceback |
-| `local_file` points to a folder that doesn't exist | `OSError` traceback |
-| The log `file` folder doesn't exist | `FileNotFoundError` before logging starts |
-| `-i` and `[input] file` are both empty | `open('')` error, logged as "Cannot read" (acceptable) |
+Each of these used to stop the run with a Python traceback. Each now logs a
+plain error and exits with a code:
 
-Fixed in 1.0.4: a kept message whose `Message` is missing, `null` or not
-text is now skipped with a warning instead of stopping the run.
+| Situation | Now | Exit |
+| --- | --- | --- |
+| A kept message has a missing, `null` or non-text `Message` (1.0.4) | Message skipped with a warning; the run goes on | 0 |
+| `[input] radio_name` missing or empty, and no `-r` | `No radio name: ...` | 2 |
+| `[input] file` missing or empty, and no `-i` | `No input file: ...` | 2 |
+| Config file malformed (no section header, duplicate key) or not UTF-8 | `Bad config file ...` | 2 |
+| `upload_drive`, `update_sheet` or `oauth_port` has a bad value | `Bad value in [google] ...`, before anything is written | 2 |
+| `spreadsheet_id` missing while `update_sheet` is on (real run) | `No spreadsheet: ...`, before contacting Google | 2 |
+| Input file is not UTF-8 text | `Cannot read ...: not UTF-8 text` | 1 |
+| `local_file` folder doesn't exist or isn't writable | `Cannot write ...`; the dry-run print or upload still happens | 1 |
+| Log `file` folder doesn't exist or isn't writable | `Cannot open log file ...`; logs to the console only and the run goes on | 1 |
 
 ### 6.2 A failed update could leave the Sheet empty (fixed in 1.0.5)
 
@@ -158,14 +163,16 @@ they come from a real-looking Source (see section 4). Possible fixes:
 - The records have no Unix time and no time zone, so consumers have to
   guess.
 
-### 6.5 The log location depends on the current folder
+### 6.5 The log location depended on the current folder (fixed in 2.0.0)
 
-Since 1.0.1, a relative log `file` is relative to the current folder. That
-fits interactive use, but a cron job or systemd timer usually starts in
-`$HOME` or `/`, where the log will land in an unexpected place (or fail to
-open). For scheduled runs, use a full path in `[logging] file`. The log is
-appended to forever and never rotated; `RotatingFileHandler` would bound
-it.
+From 1.0.1 to 1.0.7, a relative log `file` (and `local_file`) was taken
+from the current folder, so a cron job or systemd timer starting in `$HOME`
+or `/` put the log somewhere unexpected. Since 2.0.0, every relative path
+in the config is taken from the tdp folder (`~/.tdp`, or `-d DIR`),
+wherever tdp is started, so scheduled runs need no full paths.
+
+Still open: the log is appended to forever and never rotated.
+`RotatingFileHandler` would limit its size.
 
 ### 6.6 Security
 
@@ -179,7 +186,7 @@ it.
 - `drive_folder_id` is inserted into the Drive query without escaping.
   The value comes from your own config, so the risk is low, but escaping it
   like the file name costs nothing.
-- `t/` holds several credentials files (`credentials.json`,
+- `t/` (and later `~/.tdp`) holds several credentials files (`credentials.json`,
   `old-credentials.json`, a `client_secret_*.json`). Delete the ones you no
   longer use, and remove unused service-account keys in Google Cloud.
 
@@ -222,13 +229,13 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 
 | Priority | Action |
 | --- | --- |
-| High | Handle the remaining crash cases in 6.1 (`null` `Message` fixed in 1.0.4) |
+| Done | Handle the crash cases in 6.1 (fixed in 1.0.4 and 1.0.7) |
 | Done | Make the Sheet update safe from a failed write (6.2, fixed in 1.0.5) |
 | High | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
 | Medium | Write `token.json` with mode 0600; consider `drive.file` scope (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
 | Medium | Add `pytest` tests for the parsing functions (7) |
-| Medium | Use a full log path for scheduled runs, and add rotation (6.5) |
+| Medium | Add log rotation (6.5; log location fixed in 2.0.0) |
 | Low | Pin dependency versions; tag releases (`v1.0.2`) in git |
 | Low | Settle on one code style |
 | Low | Update the example in `FSD.md` to show `Timestamp` and the new top-level field |
@@ -239,10 +246,12 @@ The sensor reports about every 15 minutes, so a cron job or systemd timer
 running every 15–30 minutes fits. Points to check:
 
 - Run it with the virtualenv's Python and full paths:
-  `cd /path/to/tdp && .venv/bin/python tdp.py -c t/config.ini`.
+  `/path/to/tdp/.venv/bin/python /path/to/tdp/tdp.py`. The files come
+  from `~/.tdp` of the user the job runs as, whatever the current folder.
 - Use OAuth only after the first interactive sign-in has created
   `token.json`. In testing mode, Google refresh tokens expire after 7 days
   unless the OAuth app is published, and an unattended run can't open a
   browser.
-- Watch the exit code: 0 means success, 1 means a step failed, and 2 means
-  the config couldn't be read.
+- Watch the exit code: 0 means success, 1 means a step failed (reading
+  the input, writing `local_file` or the log, Google), and 2 means the
+  config is missing, malformed or has a bad or missing value.

@@ -9,8 +9,12 @@ the result:
   * to a tab of a Google Spreadsheet (default tab name: "Waverider")
 
 Messages from any other radio are logged with the logging library.
-Settings live in config.ini (configparser); Google credentials in
-credentials.json.
+
+All files live in the tdp folder, ~/.tdp by default (-d to change):
+settings in config.ini (configparser), Google credentials in
+credentials.json, and the token, log and local copy that tdp writes.
+Relative paths in the config are taken from that folder; paths given on
+the command line are used as given.
 """
 
 import argparse
@@ -23,7 +27,7 @@ import re
 import sys
 import time
 
-__version__ = "1.0.6"
+__version__ = "2.0.0"
 
 log = logging.getLogger("tdp")
 
@@ -362,11 +366,14 @@ def write_to_sheet(creds, spreadsheet_id, tab_name, records):
 
 PLACEHOLDER = "REPLACE_ME"
 
+# The folder that holds the config, credentials, token, log and local copy.
+DEFAULT_HOME = os.path.join(os.path.expanduser("~"), ".tdp")
+
 
 def config_path(cfg, base_dir, section, option, fallback=""):
-    """Read a path from the config; relative paths are taken from base_dir,
-    the folder the config file is in."""
-    value = cfg.get(section, option, fallback=fallback).strip()
+    """Read a path from the config. "~" is expanded, and relative paths are
+    taken from base_dir, the tdp folder (~/.tdp by default)."""
+    value = os.path.expanduser(cfg.get(section, option, fallback=fallback).strip())
 
     if value and not os.path.isabs(value):
         value = os.path.join(base_dir, value)
@@ -375,22 +382,36 @@ def config_path(cfg, base_dir, section, option, fallback=""):
     return value
 #
 
-def setup_logging(cfg):
+def setup_logging(cfg, base_dir):
     level    = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(), logging.INFO)
     fmt      = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     handlers = [logging.StreamHandler()]
 
-    # Unlike the other paths, a relative log file is taken from the current
-    # folder, not the config file's folder, so the log is easy to find.
-    log_file = cfg.get("logging", "file", fallback="").strip()
+    log_file = config_path(cfg, base_dir, "logging", "file")
+
+    log_error = None
 
     if log_file:
-        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+        try:
+            handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+        except OSError as exc:
+            # Keep going with console logging only, so a bad log path does
+            # not stop the upload.
+            log_error = exc
+        #
     #
 
     logging.basicConfig(level=level, format=fmt, handlers=handlers)
     # The OAuth sign-in library logs the one-time sign-in code at INFO.
     logging.getLogger("google_auth_oauthlib").setLevel(logging.WARNING)
+
+    if log_error:
+        log.error("Cannot open log file %s (%s); logging to the console only",
+                  log_file, log_error)
+        return False
+    #
+
+    return True
 #
 
 def main(argv=None):
@@ -398,8 +419,12 @@ def main(argv=None):
 
     ap.add_argument("-V", "--version", action="version",
                     version=f"%(prog)s {__version__}")
-    ap.add_argument("-c", "--config", default="config.ini",
-                    help="configuration file (default: config.ini)")
+    ap.add_argument("-d", "--home", default=DEFAULT_HOME,
+                    help="tdp folder: relative paths in the config are "
+                         "taken from it (default: ~/.tdp)")
+    ap.add_argument("-c", "--config",
+                    help="configuration file (default: config.ini in the "
+                         "tdp folder)")
     ap.add_argument("-i", "--input", help="JSONL input file (overrides config)")
     ap.add_argument("-r", "--radio", help="Radio Name to keep (overrides config)")
     ap.add_argument("-k", "--credentials",
@@ -408,19 +433,71 @@ def main(argv=None):
                     help="parse only; print the JSON and do not touch Google")
     args = ap.parse_args(argv)
 
-    cfg = configparser.ConfigParser(interpolation=None)
+    base_dir = os.path.abspath(os.path.expanduser(args.home))
+    config_file = args.config or os.path.join(base_dir, "config.ini")
 
-    if not cfg.read(args.config, encoding="utf-8"):
-        print(f"Cannot read config file {args.config}", file=sys.stderr)
+    try:
+        os.makedirs(base_dir, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        print(f"Cannot create tdp folder {base_dir}: {exc}", file=sys.stderr)
         return 2
     #
 
-    base_dir = os.path.dirname(os.path.abspath(args.config))
-    setup_logging(cfg)
-    log.info("tdp %s starting, config %s", __version__, args.config)
+    cfg = configparser.ConfigParser(interpolation=None)
+
+    try:
+        found = cfg.read(config_file, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError) as exc:
+        print(f"Bad config file {config_file}: {exc}", file=sys.stderr)
+        return 2
+    #
+
+    if not found:
+        print(f"Cannot read config file {config_file}", file=sys.stderr)
+        if not args.config:
+            print("Copy the example config.ini there and edit it, or use -c.",
+                  file=sys.stderr)
+        #
+        return 2
+    #
+
+    log_ok = setup_logging(cfg, base_dir)
+    log.info("tdp %s starting, config %s, folder %s",
+             __version__, config_file, base_dir)
 
     input_file = args.input or config_path(cfg, base_dir, "input", "file")
-    radio_name = args.radio or cfg.get("input", "radio_name")
+    radio_name = (args.radio or cfg.get("input", "radio_name", fallback="")).strip()
+
+    if not input_file:
+        log.error("No input file: set [input] file in %s or use -i",
+                  config_file)
+        return 2
+    #
+
+    if not radio_name:
+        log.error("No radio name: set [input] radio_name in %s or use -r",
+                  config_file)
+        return 2
+    #
+
+    # Read the typed Google settings now, so a bad value stops the run
+    # before anything is written.
+    try:
+        upload_drive = cfg.getboolean("google", "upload_drive", fallback=True)
+        update_sheet = cfg.getboolean("google", "update_sheet", fallback=True)
+        oauth_port = cfg.getint("google", "oauth_port", fallback=8080)
+    except ValueError as exc:
+        log.error("Bad value in [google] of %s: %s", config_file, exc)
+        return 2
+    #
+
+    spreadsheet_id = cfg.get("google", "spreadsheet_id", fallback="").strip()
+
+    if update_sheet and not args.dry_run and not spreadsheet_id:
+        log.error("No spreadsheet: set [google] spreadsheet_id in %s, "
+                  "or set update_sheet = false", config_file)
+        return 2
+    #
 
     pattern = cfg.get("input", "skip_source", fallback=DEFAULT_SKIP_SOURCE).strip()
     try:
@@ -435,20 +512,29 @@ def main(argv=None):
     except OSError as exc:
         log.error("Cannot read %s: %s", input_file, exc)
         return 1
+    except UnicodeDecodeError as exc:
+        log.error("Cannot read %s: not UTF-8 text (%s)", input_file, exc)
+        return 1
     #
 
-    # Like the log file, a relative local_file is taken from the current
-    # folder, not the config file's folder.
-    output_file = cfg.get("output", "local_file", fallback="").strip()
+    status = 0 if log_ok else 1
+
+    output_file = config_path(cfg, base_dir, "output", "local_file")
     if output_file:
-        with open(output_file, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
-        log.info("Wrote %s", output_file)
+        try:
+            with open(output_file, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+            log.info("Wrote %s", output_file)
+        except OSError as exc:
+            # Not fatal: still print or upload the data.
+            log.error("Cannot write %s: %s", output_file, exc)
+            status = 1
+        #
     #
 
     if args.dry_run:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
-        return 0
+        return status
     #
 
     credentials_file = args.credentials or config_path(
@@ -457,10 +543,7 @@ def main(argv=None):
     log.info("Using Google credentials from %s", credentials_file)
     
     try:
-        creds = get_credentials(
-            credentials_file, token_file,
-            cfg.getint("google", "oauth_port", fallback=8080),
-        )
+        creds = get_credentials(credentials_file, token_file, oauth_port)
     except (OSError, ValueError) as exc:
         log.error("Cannot load Google credentials: %s", exc)
         return 1
@@ -469,9 +552,7 @@ def main(argv=None):
         return 1
     #
 
-    status = 0
-
-    if cfg.getboolean("google", "upload_drive", fallback=True):
+    if upload_drive:
         try:
             upload_to_drive(
                 creds, f"{radio_name}.json", payload,
@@ -493,11 +574,11 @@ def main(argv=None):
         #
     #
 
-    if cfg.getboolean("google", "update_sheet", fallback=True):
+    if update_sheet:
         try:
             write_to_sheet(
                 creds,
-                cfg.get("google", "spreadsheet_id"),
+                spreadsheet_id,
                 cfg.get("google", "sheet_tab", fallback="Waverider"),
                 payload["data"],
             )

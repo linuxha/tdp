@@ -1,5 +1,5 @@
-# Real settings and credentials live in t/ (or elsewhere) and are never
-# committed. The config.ini and credentials.json in the top folder are
+# Real settings and credentials live in ~/.tdp (or t/ with -d t) and are
+# never committed. The config.ini and credentials.json in the top folder are
 # placeholders and ARE committed: do not put real credentials in them.
 t/
 token.json
