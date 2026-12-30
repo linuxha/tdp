@@ -239,6 +239,10 @@ Edit `t/config.ini`:
 
 - `[input] file`: the JSONL file to read.
 - `[input] radio_name`: the radio to keep; all others are logged.
+- `[input] skip_source`: a regular expression (case ignored). Messages
+  whose Source line matches it are logged and left out. If the option is
+  not set, test messages such as `Shark River Sensor 2 (test 2)` are
+  skipped. Set it to empty to keep every message.
 - `[google]`: `spreadsheet_id`, `drive_folder_id` and `sheet_tab` from the
   steps above. `upload_drive` and `update_sheet` turn each upload on or off.
 - `[logging]`: `level` and an optional log `file`.

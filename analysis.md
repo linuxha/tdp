@@ -72,8 +72,9 @@ Observations:
 
 - **Test messages pollute the output.** The three test messages report
   102.9 °C, 13030 hPa and samples climbing from 147 to 1047 cm. Two of them
-  share the timestamp `2026-12-28 16:32:12`. They go to Drive and the Sheet
-  like real data.
+  share the timestamp `2026-12-28 16:32:12`. Up to 1.0.5 they went to
+  Drive and the Sheet like real data. Since 1.0.6 they are skipped (see
+  6.3).
 - **Real readings look plausible.** Temperatures range from -1.4 to 16.4 °C
   (a cold night on 25–26 Dec), pressure from 1002 to 1029 hPa, and humidity
   from 38 to 100 %.
@@ -134,12 +135,13 @@ write, some stale rows remain below the new data until the next run.
 The tab is still fully replaced on every run, so anything typed or charted
 by hand in it is lost. Keep such things on another tab.
 
-### 6.3 Test and bad data are published unfiltered
+### 6.3 Bad data is published unfiltered (test messages fixed in 1.0.6)
 
-Nothing stops impossible values or test messages from reaching Drive and
-the Sheet (see section 4). Possible fixes:
+Since 1.0.6, messages whose Source matches `[input] skip_source` (by
+default a trailing `(test)`, `(test 2)` and so on) are logged and left out.
+Nothing yet stops impossible values from reaching Drive and the Sheet when
+they come from a real-looking Source (see section 4). Possible fixes:
 
-- Skip any `Source` that doesn't match an expected name (from the config).
 - Range checks, such as -40 to 60 °C and 900 to 1100 hPa, that log and
   skip (or flag) values outside them.
 - Drop duplicate `Date/Time` + `Source` pairs.
@@ -222,7 +224,7 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 | --- | --- |
 | High | Handle the remaining crash cases in 6.1 (`null` `Message` fixed in 1.0.4) |
 | Done | Make the Sheet update safe from a failed write (6.2, fixed in 1.0.5) |
-| High | Filter or flag test messages and out-of-range values (6.3) |
+| High | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
 | Medium | Write `token.json` with mode 0600; consider `drive.file` scope (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
 | Medium | Add `pytest` tests for the parsing functions (7) |

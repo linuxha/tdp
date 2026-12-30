@@ -23,7 +23,7 @@ import re
 import sys
 import time
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 
 log = logging.getLogger("tdp")
 
@@ -57,6 +57,10 @@ RE_HUM    = re.compile(r"^\s*Hum\.?:\s*" + _NUM, re.IGNORECASE)
 RE_AVG    = re.compile(r"Average Distance:\s*" + _NUM, re.IGNORECASE)
 RE_SD     = re.compile(r"\bSD:\s*" + _NUM, re.IGNORECASE)
 RE_SAMPLE = re.compile(r"(\d+)\s+" + _NUM)
+
+# Test messages carry "(test)", "(test 2)" and so on at the end of the
+# Source line. Change with [input] skip_source; an empty value keeps all.
+DEFAULT_SKIP_SOURCE = r"\(\s*test\b[^)]*\)\s*$"
 
 
 def to_number(text):
@@ -112,8 +116,12 @@ def parse_message(message):
     return result
 
 
-def process_jsonl(path, radio_name):
-    """Read the JSONL file and return the reformatted records for radio_name."""
+def process_jsonl(path, radio_name, skip_source=None):
+    """Read the JSONL file and return the reformatted records for radio_name.
+
+    skip_source is an optional compiled regex: messages whose Source line
+    matches it (test messages) are logged and left out.
+    """
     records = []
     with open(path, "r", encoding="utf-8") as fh:
         for lineno, raw in enumerate(fh, 1):
@@ -154,6 +162,12 @@ def process_jsonl(path, radio_name):
                 "Message": message,
             }
             parsed = parse_message(record["Message"])
+            source = parsed.get("Source", "")
+            if skip_source and skip_source.search(source):
+                log.info("Line %d: skipped test message from %r at %s",
+                         lineno, source, record["Date/Time"])
+                continue
+            #
             missing = [k for k in PARSED_FIELDS if k not in parsed]
             if missing:
                 log.warning("Line %d: fields not found in message: %s",
@@ -408,8 +422,16 @@ def main(argv=None):
     input_file = args.input or config_path(cfg, base_dir, "input", "file")
     radio_name = args.radio or cfg.get("input", "radio_name")
 
+    pattern = cfg.get("input", "skip_source", fallback=DEFAULT_SKIP_SOURCE).strip()
     try:
-        payload = process_jsonl(input_file, radio_name)
+        skip_source = re.compile(pattern, re.IGNORECASE) if pattern else None
+    except re.error as exc:
+        log.error("Bad [input] skip_source pattern %r: %s", pattern, exc)
+        return 2
+    #
+
+    try:
+        payload = process_jsonl(input_file, radio_name, skip_source)
     except OSError as exc:
         log.error("Cannot read %s: %s", input_file, exc)
         return 1
