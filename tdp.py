@@ -27,7 +27,7 @@ import re
 import sys
 import time
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 log = logging.getLogger("tdp")
 
@@ -195,12 +195,49 @@ def process_jsonl(path, radio_name, skip_source=None):
 # Google
 # --------------------------------------------------------------------------
 
+def make_private(path):
+    """Make an existing file readable and writable by its owner only."""
+    mode = os.stat(path).st_mode & 0o777
+    if mode & 0o077:
+        os.chmod(path, 0o600)
+        log.info("Made %s private (mode %o -> 600)", path, mode)
+    #
+#
+
+
+def save_token(token_file, text):
+    """Write the OAuth token so only its owner can read it (mode 600).
+
+    The token is written to a temporary file next to it, which is then
+    renamed over the old one, so a failed write never leaves a broken or
+    readable token behind.
+    """
+    tmp = token_file + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)   # in case tmp already existed with another mode
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        #
+        os.replace(tmp, token_file)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        #
+        raise
+    #
+#
+
+
 def get_credentials(credentials_file, token_file, oauth_port=8080):
     """Load Google credentials.
 
     credentials.json may be either a service-account key or an OAuth
     client ("installed" app). For an OAuth client the user is asked to
-    sign in once and the token is cached in token_file.
+    sign in once and the token is cached in token_file, which only its
+    owner can read.
     """
     with open(credentials_file, "r", encoding="utf-8") as fh:
         info = json.load(fh)
@@ -221,6 +258,7 @@ def get_credentials(credentials_file, token_file, oauth_port=8080):
 
     creds = None
     if token_file and os.path.exists(token_file):
+        make_private(token_file)
         creds = Credentials.from_authorized_user_file(token_file, SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -239,8 +277,7 @@ def get_credentials(credentials_file, token_file, oauth_port=8080):
                      "(listening on localhost:%d)", oauth_port)
             creds = flow.run_local_server(port=oauth_port)
         if token_file:
-            with open(token_file, "w", encoding="utf-8") as fh:
-                fh.write(creds.to_json())
+            save_token(token_file, creds.to_json())
     return creds
 
 

@@ -209,8 +209,10 @@ as an OAuth client. Never commit real credentials.
 4. Tick both permissions (Drive and Sheets) and click **Continue**. The page
    says the authentication flow has completed; close it.
 5. The program saves the sign-in to `token.json`
-   in the tdp folder (`~/.tdp/token.json`) and goes on
-   to upload. Later runs reuse `token.json` without a browser.
+   in the tdp folder (`~/.tdp/token.json`), readable only by you, and goes
+   on to upload. Later runs reuse `token.json` without a browser. If an
+   existing `token.json` can be read by others, the program makes it
+   private (mode 600) the next time it loads it.
 
 **On a machine without a browser** (a Raspberry Pi or a server over SSH):
 the sign-in page listens on `localhost:8080` (`oauth_port` in
