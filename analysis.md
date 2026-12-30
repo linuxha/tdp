@@ -218,20 +218,38 @@ Still open: the log is appended to forever and never rotated.
 
 ## 7. Testing
 
-There are no automated tests. `parse_message`, `process_jsonl`,
-`records_to_rows` and `config_path` are pure functions that are easy to
-cover with `pytest`, without touching Google:
+Since 2.0.3, `tests/test_parsing.py` has 46 tests that use only the
+standard library (`unittest`). They never contact Google or touch
+`~/.tdp`:
 
-- a normal message, a message with missing fields, `\r\n`, `\n` and `\r`
-  line endings, and negative temperatures
-- other radios, bad JSON, non-object lines, `null` fields
-- column order and the `Data` text in `records_to_rows`
-- relative and absolute paths in `config_path`
+    .venv/bin/python -m unittest discover -s tests -v
 
-`sample.jsonl` and `t/meshtastic_messages.jsonl` would make good fixtures
-once trimmed and checked for anything private. The Google functions can be
-tested with `googleapiclient.http.HttpMock`, or left to a manual
-`--dry-run` check followed by a real run.
+They cover:
+
+- `to_number`: ints, floats, `16.0`, negative values
+- `parse_message`: the FSD example, `\r\n`, `\n` and `\r` line endings,
+  negative temperatures, labels in any case with or without dots, extra
+  spaces and blank lines, missing fields, an average without SD, a single
+  sample pair (ignored), empty and source-only messages
+- the default `skip_source` pattern, for both matching and non-matching
+  Source lines
+- `process_jsonl`: other radios and `null` radio names, bad JSON and
+  non-object lines, a missing, `null` or numeric `Message`, the missing
+  fields warning, test-message filtering on and off, an empty file, a
+  missing file, the record layout and the `Timestamp` / `Date/Time` fields
+- `records_to_rows`, `column_letter`, `config_path` (relative, absolute,
+  `~`, empty, fallback), `token_scopes` and `oauth_scopes`
+- an end-to-end `--dry-run` of `main()` with a temporary tdp folder, and
+  a missing config
+
+Running them against deliberately broken copies of `tdp.py` (sample-line
+rule, line endings, the `null` message warning) made each run fail, so the
+tests do catch changes in behaviour.
+
+Still not covered by automated tests: the Google functions
+(`get_credentials`, `upload_to_drive`, `write_to_sheet`). They were checked
+with fake services during development. `googleapiclient.http.HttpMock`
+could turn those checks into tests.
 
 ## 8. Recommendations
 
@@ -242,7 +260,7 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 | High | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
 | Done | `token.json` mode 0600 (2.0.1) and `drive.file` scope for OAuth (2.0.2) (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
-| Medium | Add `pytest` tests for the parsing functions (7) |
+| Done | Tests for the parsing functions (7, since 2.0.3) |
 | Medium | Add log rotation (6.5; log location fixed in 2.0.0) |
 | Low | Pin dependency versions; tag releases (`v1.0.2`) in git |
 | Low | Settle on one code style |

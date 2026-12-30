@@ -280,6 +280,13 @@ Then:
 2. `.venv/bin/python tdp.py` uploads. Check that `<Radio Name>.json` in the
    Drive folder has the new contents and that the `Waverider` tab is filled.
 
+### Tests
+
+The parsing functions have tests that use only the Python standard
+library. They never contact Google or touch `~/.tdp`:
+
+    .venv/bin/python -m unittest discover -s tests -v
+
 ### Troubleshooting
 
 | Error in the log | Cause and fix |
