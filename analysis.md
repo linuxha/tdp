@@ -182,10 +182,15 @@ Still open: the log is appended to forever and never rotated.
   temporary file that is then renamed, so a failed write leaves no partial
   token), and an existing token that others can read is changed to 0600
   when it is loaded.
-- **The scopes are broad.** `auth/drive` gives access to the whole Drive.
-  With OAuth, `drive.file` (only files this app created or opened) is
-  enough once the app has created the output file, which limits the damage
-  if the token leaks.
+- **The scopes were broad (fixed in 2.0.2 for OAuth).** `auth/drive`
+  gives access to the whole Drive. Since 2.0.2 an OAuth sign-in asks only
+  for `drive.file` (files tdp created), unless `[google] full_drive =
+  true`. A token with other scopes, such as one saved by 2.0.1, causes a
+  new sign-in. Service accounts keep full Drive access, because they
+  update files that someone else created and shared, which `drive.file`
+  cannot see. Not yet tested against Google: whether `drive.file` can
+  create a file in a folder that tdp didn't create (only matters if the
+  output file has to be created again).
 - `drive_folder_id` is inserted into the Drive query without escaping.
   The value comes from your own config, so the risk is low, but escaping it
   like the file name costs nothing.
@@ -235,7 +240,7 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 | Done | Handle the crash cases in 6.1 (fixed in 1.0.4 and 1.0.7) |
 | Done | Make the Sheet update safe from a failed write (6.2, fixed in 1.0.5) |
 | High | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
-| Medium | Consider `drive.file` scope (6.6; `token.json` mode 0600 since 2.0.1) |
+| Done | `token.json` mode 0600 (2.0.1) and `drive.file` scope for OAuth (2.0.2) (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
 | Medium | Add `pytest` tests for the parsing functions (7) |
 | Medium | Add log rotation (6.5; log location fixed in 2.0.0) |

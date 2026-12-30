@@ -178,7 +178,14 @@ is not configured yet, click **Get started**.
    app is in **Testing**.
 
 You do not have to add scopes on the **Data access** page: the program asks
-for them when you sign in (`.../auth/drive` and `.../auth/spreadsheets`).
+for them when you sign in (`.../auth/drive.file` and
+`.../auth/spreadsheets`).
+
+`drive.file` lets tdp see and change **only the Drive files it created
+itself**, not the rest of your Drive. That's enough, because tdp creates
+`<Radio Name>.json` on its first run and updates the same file afterwards.
+If you need tdp to update a file you made by hand or with a service
+account, set `full_drive = true` in `[google]` to give it your whole Drive.
 
 #### 6b. Create the OAuth client (`credentials.json`)
 
@@ -206,7 +213,8 @@ as an OAuth client. Never commit real credentials.
 3. Google warns **"Google hasn't verified this app"**. This is expected for
    your own app: click **Continue** (on some screens, **Advanced > Go to
    tdp (unsafe)**).
-4. Tick both permissions (Drive and Sheets) and click **Continue**. The page
+4. Tick both permissions (Drive files that tdp uses, and Sheets) and click
+   **Continue**. The page
    says the authentication flow has completed; close it.
 5. The program saves the sign-in to `token.json`
    in the tdp folder (`~/.tdp/token.json`), readable only by you, and goes
@@ -222,6 +230,13 @@ and open the URL it prints in your desktop browser. Alternatively, sign in
 on a desktop machine with the same credentials file and copy the
 resulting `token.json` (`~/.tdp/token.json`)
 to the same place on the other machine.
+
+If `token.json` was saved by an earlier version (before 2.0.2), it gives
+tdp your whole Drive. tdp notices this, logs `Saved sign-in ... has scopes
+..., signing in again`, and asks you to sign in once more with the smaller
+scope. Changing `full_drive` has the same effect. To withdraw the old,
+wider access as well, remove tdp at
+<https://myaccount.google.com/permissions>.
 
 #### 6d. Keep the sign-in working
 
@@ -271,7 +286,7 @@ Then:
 | --- | --- |
 | `storageQuotaExceeded` / `Service Accounts do not have storage quota` | The service account tried to create the Drive file. Create `<Radio Name>.json` in the shared folder (step 4), or check that `drive_folder_id` is right and the name matches `radio_name` exactly. |
 | `403` ... `The caller does not have permission` | The folder or spreadsheet is not shared with the service account's email as **Editor**. |
-| `404` ... `Requested entity was not found` | Wrong `spreadsheet_id` or `drive_folder_id`. |
+| `404` ... `Requested entity was not found` | Wrong `spreadsheet_id` or `drive_folder_id`. With OAuth, it can also mean that the `drive_folder_id` folder or `<Radio Name>.json` was not created by tdp, which `drive.file` cannot see: set `full_drive = true` in `[google]` and sign in again. |
 | `... API has not been used in project ... or it is disabled` | Enable the Drive or Sheets API (step 2) and wait a minute. |
 | `invalid_grant` | The service-account key was deleted, or (OAuth) the saved sign-in expired. The program signs in again on its own; if that keeps failing, delete `token.json` and run again. |
 | `Access blocked: tdp has not completed the Google verification process` / `access_denied` | (OAuth) The account you signed in with is not a test user: add it (step 6a, point 5) or publish the app (6d). |

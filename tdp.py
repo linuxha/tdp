@@ -27,14 +27,25 @@ import re
 import sys
 import time
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 
 log = logging.getLogger("tdp")
 
-SCOPES = [
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/spreadsheets",
-]
+SCOPE_DRIVE_FULL = "https://www.googleapis.com/auth/drive"
+SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets"
+
+# A service account only ever updates files that someone else created and
+# shared with it, which the drive.file scope cannot see, so it needs full
+# Drive access.
+SCOPES_SERVICE_ACCOUNT = [SCOPE_DRIVE_FULL, SCOPE_SHEETS]
+
+
+def oauth_scopes(full_drive=False):
+    """Scopes to ask an OAuth sign-in for. By default only drive.file: tdp
+    can then see and change only the Drive files it created itself, not
+    the rest of the user's Drive."""
+    return [SCOPE_DRIVE_FULL if full_drive else SCOPE_DRIVE_FILE, SCOPE_SHEETS]
 
 # Columns written to the spreadsheet, in order. The last column, "Data",
 # holds the per-sample readings as a comma-separated list.
@@ -231,13 +242,32 @@ def save_token(token_file, text):
 #
 
 
-def get_credentials(credentials_file, token_file, oauth_port=8080):
+def token_scopes(token_file):
+    """Return the scopes stored in a saved OAuth token, or None."""
+    try:
+        with open(token_file, "r", encoding="utf-8") as fh:
+            scopes = json.load(fh).get("scopes")
+    except (OSError, ValueError, AttributeError):
+        return None
+    #
+    if isinstance(scopes, str):
+        scopes = scopes.split()
+    #
+    return set(scopes) if isinstance(scopes, list) else None
+#
+
+
+def get_credentials(credentials_file, token_file, oauth_port=8080,
+                    full_drive=False):
     """Load Google credentials.
 
     credentials.json may be either a service-account key or an OAuth
     client ("installed" app). For an OAuth client the user is asked to
     sign in once and the token is cached in token_file, which only its
     owner can read.
+
+    An OAuth sign-in asks only for the drive.file scope unless full_drive
+    is set. A service account always gets full Drive access.
     """
     with open(credentials_file, "r", encoding="utf-8") as fh:
         info = json.load(fh)
@@ -249,17 +279,30 @@ def get_credentials(credentials_file, token_file, oauth_port=8080):
     if info.get("type") == "service_account":
         from google.oauth2 import service_account
         return service_account.Credentials.from_service_account_info(
-            info, scopes=SCOPES)
+            info, scopes=SCOPES_SERVICE_ACCOUNT)
 
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
 
+    wanted = oauth_scopes(full_drive)
     creds = None
     if token_file and os.path.exists(token_file):
         make_private(token_file)
-        creds = Credentials.from_authorized_user_file(token_file, SCOPES)
+        granted = token_scopes(token_file)
+        if granted is not None and granted != set(wanted):
+            # A token saved before 2.0.2 has full Drive access, or
+            # full_drive was changed after signing in. Sign in again with
+            # just the scopes wanted, so the new token has no more access
+            # than it needs.
+            log.warning("Saved sign-in in %s has scopes %s, not %s; "
+                        "signing in again", token_file,
+                        ", ".join(sorted(granted)), ", ".join(sorted(wanted)))
+        else:
+            creds = Credentials.from_authorized_user_file(token_file, wanted)
+        #
+    #
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             try:
@@ -272,7 +315,7 @@ def get_credentials(credentials_file, token_file, oauth_port=8080):
             creds = None
         if creds is None:
             flow = InstalledAppFlow.from_client_secrets_file(
-                credentials_file, SCOPES)
+                credentials_file, wanted)
             log.info("Opening a browser to sign in to Google "
                      "(listening on localhost:%d)", oauth_port)
             creds = flow.run_local_server(port=oauth_port)
@@ -523,6 +566,7 @@ def main(argv=None):
         upload_drive = cfg.getboolean("google", "upload_drive", fallback=True)
         update_sheet = cfg.getboolean("google", "update_sheet", fallback=True)
         oauth_port = cfg.getint("google", "oauth_port", fallback=8080)
+        full_drive = cfg.getboolean("google", "full_drive", fallback=False)
     except ValueError as exc:
         log.error("Bad value in [google] of %s: %s", config_file, exc)
         return 2
@@ -580,7 +624,8 @@ def main(argv=None):
     log.info("Using Google credentials from %s", credentials_file)
     
     try:
-        creds = get_credentials(credentials_file, token_file, oauth_port)
+        creds = get_credentials(credentials_file, token_file, oauth_port,
+                                full_drive)
     except (OSError, ValueError) as exc:
         log.error("Cannot load Google credentials: %s", exc)
         return 1
