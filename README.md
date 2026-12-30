@@ -129,10 +129,13 @@ create the file itself.
        spreadsheet_id = 1XyZ...
        sheet_tab = Waverider
 
-Each run **clears the whole tab** and rewrites it: a header row
-(`Radio Name, Date/Time, Message, Source, T °C, P hPa, Hum, Average
-Distance, SD, Data`) followed by one row per message. Do not keep other
-data or formulas on this tab; use another tab that refers to it instead.
+Each run **replaces the whole tab**: a header row (`Radio Name,
+Date/Time, Message, Source, T °C, P hPa, Hum, Average Distance, SD, Data`)
+followed by one row per message. The new rows are written over the old
+ones first, and any cells left over are cleared afterwards, so a failed
+update leaves the previous data in place instead of an empty tab. Do not
+keep other data or formulas on this tab; use another tab that refers to it
+instead.
 
 ### 6. Alternative: OAuth instead of a service account
 

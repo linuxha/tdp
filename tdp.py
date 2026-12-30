@@ -23,7 +23,7 @@ import re
 import sys
 import time
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 log = logging.getLogger("tdp")
 
@@ -272,37 +272,74 @@ def records_to_rows(records):
     return rows
 
 
+def column_letter(n):
+    """Return the A1-notation letters for column n (1 = A, 27 = AA)."""
+    letters = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(ord("A") + rem) + letters
+    return letters
+
+
 def write_to_sheet(creds, spreadsheet_id, tab_name, records):
-    """Replace the data rows of tab_name with the records.
+    """Replace the contents of tab_name with the records.
 
     The tab is matched ignoring case and created if missing. Row 1 is the
-    header; everything below it is cleared and rewritten.
+    header. The new rows are written first, over the old ones; only then
+    are any cells left over from a longer (or wider) earlier run cleared.
+    So if a write fails, the tab still holds the previous data instead of
+    being left empty.
     """
     from googleapiclient.discovery import build
 
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-    meta = sheets.spreadsheets().get(spreadsheetId=spreadsheet_id,
-                                     fields="sheets.properties.title").execute()
-    titles = [s["properties"]["title"] for s in meta.get("sheets", [])]
-    match = [t for t in titles if t.lower() == tab_name.lower()]
+    meta = sheets.spreadsheets().get(
+        spreadsheetId=spreadsheet_id,
+        fields="sheets.properties(title,gridProperties)").execute()
+    props = [s["properties"] for s in meta.get("sheets", [])]
+    match = [p for p in props if p["title"].lower() == tab_name.lower()]
     if match:
-        tab_name = match[0]
+        tab_name = match[0]["title"]
+        grid = match[0].get("gridProperties", {})
     else:
-        sheets.spreadsheets().batchUpdate(
+        reply = sheets.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id,
             body={"requests": [{"addSheet": {"properties": {"title": tab_name}}}]},
         ).execute()
+        grid = (reply["replies"][0]["addSheet"]["properties"]
+                .get("gridProperties", {}))
         log.info("Created sheet tab %r", tab_name)
+    #
 
     rng = "'" + tab_name.replace("'", "''") + "'"
-    sheets.spreadsheets().values().clear(
-        spreadsheetId=spreadsheet_id, range=rng, body={}).execute()
     rows = records_to_rows(records)
     sheets.spreadsheets().values().update(
         spreadsheetId=spreadsheet_id, range=rng + "!A1",
         valueInputOption="RAW", body={"values": rows},
     ).execute()
     log.info("Wrote %d row(s) to sheet tab %r", len(rows) - 1, tab_name)
+
+    # Clear what the old data had beyond the new: rows below it, and
+    # columns to the right of it.
+    n_rows, n_cols = len(rows), len(SHEET_COLUMNS)
+    grid_rows = grid.get("rowCount", 0)
+    grid_cols = grid.get("columnCount", 0)
+    last_col = column_letter(max(grid_cols, n_cols))
+    leftover = []
+    if grid_rows > n_rows:
+        leftover.append(f"{rng}!A{n_rows + 1}:{last_col}{grid_rows}")
+    #
+    if grid_cols > n_cols:
+        leftover.append(
+            f"{rng}!{column_letter(n_cols + 1)}1:{last_col}{n_rows}")
+    #
+    if leftover:
+        sheets.spreadsheets().values().batchClear(
+            spreadsheetId=spreadsheet_id, body={"ranges": leftover},
+        ).execute()
+        log.debug("Cleared leftover cells: %s", ", ".join(leftover))
+    #
+#
 
 
 # --------------------------------------------------------------------------

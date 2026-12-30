@@ -36,7 +36,7 @@ The requirements are in `FSD.md`, and setup and use are in `README.md`.
   `{"Timestamp", "Date/Time", "data": [records]}`.
 - **Google:** `get_credentials` handles a service account or OAuth.
   `upload_to_drive` creates or updates the file, and `write_to_sheet`
-  clears and rewrites the tab.
+  writes the tab and then clears leftover cells.
 - **Config and logging:** `config_path` and `setup_logging`.
 - **`main`:** reads the options, then parse → optional local file →
   dry-run exit, or credentials → Drive → Sheet. It returns 0, 1 or 2.
@@ -122,13 +122,17 @@ Ordered by impact.
 Fixed in 1.0.4: a kept message whose `Message` is missing, `null` or not
 text is now skipped with a warning instead of stopping the run.
 
-### 6.2 A failed update can leave the Sheet empty
+### 6.2 A failed update could leave the Sheet empty (fixed in 1.0.5)
 
-`write_to_sheet` clears the tab and then writes it. If the write fails
-(network, quota, auth), the tab stays empty until the next good run. It
-also deletes anything typed or charted by hand in that tab. Safer options
-are to write first and then clear only the rows below the new data, or to
-build the new data in one `batchUpdate`.
+`write_to_sheet` used to clear the tab and then write it, so a failed
+write (network, quota, auth) left the tab empty until the next good run.
+Since 1.0.5 it writes the new rows over the old ones first and only then
+clears the leftover cells below and to the right of them. A failed write
+now leaves the previous data in place. If the clear step fails after a good
+write, some stale rows remain below the new data until the next run.
+
+The tab is still fully replaced on every run, so anything typed or charted
+by hand in it is lost. Keep such things on another tab.
 
 ### 6.3 Test and bad data are published unfiltered
 
@@ -217,7 +221,7 @@ tested with `googleapiclient.http.HttpMock`, or left to a manual
 | Priority | Action |
 | --- | --- |
 | High | Handle the remaining crash cases in 6.1 (`null` `Message` fixed in 1.0.4) |
-| High | Make the Sheet update safe from a failed write (6.2) |
+| Done | Make the Sheet update safe from a failed write (6.2, fixed in 1.0.5) |
 | High | Filter or flag test messages and out-of-range values (6.3) |
 | Medium | Write `token.json` with mode 0600; consider `drive.file` scope (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
