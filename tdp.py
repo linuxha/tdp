@@ -17,6 +17,8 @@ Relative paths in the config are taken from that folder; paths given on
 the command line are used as given.
 """
 
+# This code was written by Claude, it's 'pretty' but not really human readable
+
 import argparse
 import configparser
 import io
@@ -26,14 +28,15 @@ import os
 import re
 import sys
 import time
+import types
 
-__version__ = "2.0.3"
+__version__ = "2.0.4"
 
 log = logging.getLogger("tdp")
 
 SCOPE_DRIVE_FULL = "https://www.googleapis.com/auth/drive"
 SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
-SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets"
+SCOPE_SHEETS     = "https://www.googleapis.com/auth/spreadsheets"
 
 # A service account only ever updates files that someone else created and
 # shared with it, which the drive.file scope cannot see, so it needs full
@@ -128,8 +131,9 @@ def parse_message(message):
             samples.extend(to_number(v) for _, v in pairs)
 
     result["data"] = samples
-    return result
 
+    return result
+#
 
 def process_jsonl(path, radio_name, skip_source=None):
     """Read the JSONL file and return the reformatted records for radio_name.
@@ -200,7 +204,7 @@ def process_jsonl(path, radio_name, skip_source=None):
         "Date/Time": time.asctime(time.localtime(now)),
         "data": records,
     }
-
+#
 
 # --------------------------------------------------------------------------
 # Google
@@ -427,10 +431,12 @@ def write_to_sheet(creds, spreadsheet_id, tab_name, records):
     if grid_rows > n_rows:
         leftover.append(f"{rng}!A{n_rows + 1}:{last_col}{grid_rows}")
     #
+
     if grid_cols > n_cols:
         leftover.append(
             f"{rng}!{column_letter(n_cols + 1)}1:{last_col}{n_rows}")
     #
+
     if leftover:
         sheets.spreadsheets().values().batchClear(
             spreadsheetId=spreadsheet_id, body={"ranges": leftover},
@@ -441,7 +447,7 @@ def write_to_sheet(creds, spreadsheet_id, tab_name, records):
 
 
 # --------------------------------------------------------------------------
-# Main
+# Main cod (this ain't main() ???)
 # --------------------------------------------------------------------------
 
 PLACEHOLDER = "REPLACE_ME"
@@ -494,7 +500,8 @@ def setup_logging(cfg, base_dir):
     return True
 #
 
-def main(argv=None):
+def parse_args(argv=None):
+    """Parse the command line (sys.argv if argv is None)."""
     ap = argparse.ArgumentParser(description="Tide Data Processor")
 
     ap.add_argument("-V", "--version", action="version",
@@ -511,16 +518,24 @@ def main(argv=None):
                     help="Google credentials JSON file (overrides config)")
     ap.add_argument("-n", "--dry-run", action="store_true",
                     help="parse only; print the JSON and do not touch Google")
-    args = ap.parse_args(argv)
 
+    return ap.parse_args(argv)
+#
+
+def load_config(args):
+    """Create the tdp folder if needed and read the config file.
+
+    Returns (cfg, base_dir, config_file), or None if it cannot be read.
+    Logging is not set up yet, so problems are printed to stderr.
+    """
     base_dir = os.path.abspath(os.path.expanduser(args.home))
     config_file = args.config or os.path.join(base_dir, "config.ini")
 
     try:
-        os.makedirs(base_dir, mode=0o700, exist_ok=True)
+        os.makedirs(base_dir, mode=0o700, exist_ok=True) # Yeah that's octal 0o700
     except OSError as exc:
         print(f"Cannot create tdp folder {base_dir}: {exc}", file=sys.stderr)
-        return 2
+        return None
     #
 
     cfg = configparser.ConfigParser(interpolation=None)
@@ -529,7 +544,7 @@ def main(argv=None):
         found = cfg.read(config_file, encoding="utf-8")
     except (configparser.Error, UnicodeDecodeError) as exc:
         print(f"Bad config file {config_file}: {exc}", file=sys.stderr)
-        return 2
+        return None
     #
 
     if not found:
@@ -538,26 +553,31 @@ def main(argv=None):
             print("Copy the example config.ini there and edit it, or use -c.",
                   file=sys.stderr)
         #
-        return 2
+        return None
     #
 
-    log_ok = setup_logging(cfg, base_dir)
-    log.info("tdp %s starting, config %s, folder %s",
-             __version__, config_file, base_dir)
+    return cfg, base_dir, config_file
+#
 
+def check_settings(cfg, args, base_dir, config_file):
+    """Work out the run's settings from the config and the command line.
+
+    Returns them as a namespace, or None (after logging why) if one is
+    missing or bad.
+    """
     input_file = args.input or config_path(cfg, base_dir, "input", "file")
     radio_name = (args.radio or cfg.get("input", "radio_name", fallback="")).strip()
 
     if not input_file:
         log.error("No input file: set [input] file in %s or use -i",
                   config_file)
-        return 2
+        return None
     #
 
     if not radio_name:
         log.error("No radio name: set [input] radio_name in %s or use -r",
                   config_file)
-        return 2
+        return None
     #
 
     # Read the typed Google settings now, so a bad value stops the run
@@ -565,11 +585,11 @@ def main(argv=None):
     try:
         upload_drive = cfg.getboolean("google", "upload_drive", fallback=True)
         update_sheet = cfg.getboolean("google", "update_sheet", fallback=True)
-        oauth_port = cfg.getint("google", "oauth_port", fallback=8080)
-        full_drive = cfg.getboolean("google", "full_drive", fallback=False)
+        oauth_port   = cfg.getint("google", "oauth_port", fallback=8080)
+        full_drive   = cfg.getboolean("google", "full_drive", fallback=False)
     except ValueError as exc:
         log.error("Bad value in [google] of %s: %s", config_file, exc)
-        return 2
+        return None
     #
 
     spreadsheet_id = cfg.get("google", "spreadsheet_id", fallback="").strip()
@@ -577,7 +597,7 @@ def main(argv=None):
     if update_sheet and not args.dry_run and not spreadsheet_id:
         log.error("No spreadsheet: set [google] spreadsheet_id in %s, "
                   "or set update_sheet = false", config_file)
-        return 2
+        return None
     #
 
     pattern = cfg.get("input", "skip_source", fallback=DEFAULT_SKIP_SOURCE).strip()
@@ -585,16 +605,49 @@ def main(argv=None):
         skip_source = re.compile(pattern, re.IGNORECASE) if pattern else None
     except re.error as exc:
         log.error("Bad [input] skip_source pattern %r: %s", pattern, exc)
+        return None
+    #
+
+    return types.SimpleNamespace(
+        input_file=input_file,
+        radio_name=radio_name,
+        upload_drive=upload_drive,
+        update_sheet=update_sheet,
+        oauth_port=oauth_port,
+        full_drive=full_drive,
+        spreadsheet_id=spreadsheet_id,
+        skip_source=skip_source,
+    )
+#
+
+# ------------------------------------------------------------------------------
+# This is the actual main routine, returns error numbers on failure
+# --[ main() ]------------------------------------------------------------------
+def main(argv=None):
+    args = parse_args(argv)
+
+    loaded = load_config(args)
+    if loaded is None:
+        return 2
+    #
+    cfg, base_dir, config_file = loaded
+
+    log_ok = setup_logging(cfg, base_dir)
+    log.info("tdp %s starting, config %s, folder %s",
+             __version__, config_file, base_dir)
+
+    opts = check_settings(cfg, args, base_dir, config_file)
+    if opts is None:
         return 2
     #
 
     try:
-        payload = process_jsonl(input_file, radio_name, skip_source)
+        payload = process_jsonl(opts.input_file, opts.radio_name, opts.skip_source)
     except OSError as exc:
-        log.error("Cannot read %s: %s", input_file, exc)
+        log.error("Cannot read %s: %s", opts.input_file, exc)
         return 1
     except UnicodeDecodeError as exc:
-        log.error("Cannot read %s: not UTF-8 text (%s)", input_file, exc)
+        log.error("Cannot read %s: not UTF-8 text (%s)", opts.input_file, exc)
         return 1
     #
 
@@ -622,10 +675,10 @@ def main(argv=None):
         cfg, base_dir, "google", "credentials_file", "credentials.json")
     token_file = config_path(cfg, base_dir, "google", "token_file", "token.json")
     log.info("Using Google credentials from %s", credentials_file)
-    
+
     try:
-        creds = get_credentials(credentials_file, token_file, oauth_port,
-                                full_drive)
+        creds = get_credentials(credentials_file, token_file, opts.oauth_port,
+                                opts.full_drive)
     except (OSError, ValueError) as exc:
         log.error("Cannot load Google credentials: %s", exc)
         return 1
@@ -634,10 +687,10 @@ def main(argv=None):
         return 1
     #
 
-    if upload_drive:
+    if opts.upload_drive:
         try:
             upload_to_drive(
-                creds, f"{radio_name}.json", payload,
+                creds, f"{opts.radio_name}.json", payload,
                 cfg.get("google", "drive_folder_id", fallback="").strip() or None,
             )
         except Exception as exc:
@@ -647,7 +700,7 @@ def main(argv=None):
                     "Create '%s.json' yourself in a folder shared with the "
                     "service account (it will then be updated), use a shared "
                     "drive, or use an OAuth client in credentials.json.",
-                    radio_name)
+                    opts.radio_name)
             else:
                 log.exception("Drive upload failed")
             #
@@ -656,11 +709,11 @@ def main(argv=None):
         #
     #
 
-    if update_sheet:
+    if opts.update_sheet:
         try:
             write_to_sheet(
                 creds,
-                spreadsheet_id,
+                opts.spreadsheet_id,
                 cfg.get("google", "sheet_tab", fallback="Waverider"),
                 payload["data"],
             )
