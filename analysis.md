@@ -1,7 +1,7 @@
 # tdp: code and project analysis
 
-Version analysed: 1.0.2 (`f76342c`), plus the uncommitted formatting edits
-in `tdp.py`. Date: 2026-12-29.
+First written for version 1.0.2 (`f76342c`) on 2026-12-29. Updated for
+version 2.0.5 (`1bdce04`) on 2026-12-31.
 
 ## 1. What the project is
 
@@ -24,23 +24,30 @@ The requirements are in `FSD.md`, and setup and use are in `README.md`.
 
 | File | Purpose |
 | --- | --- |
-| `tdp.py` | The whole program (about 440 lines). |
+| `tdp.py` | The whole program (about 820 lines). |
 | `config.ini`, `credentials.json` | Committed placeholders that show the file format. |
 | `~/.tdp/` | Since 2.0.0: real config, credentials, token, log and local copy (`-d` to change). |
 | `t/` | Test data, and the real files before 2.0.0. Ignored by git. |
-| `requirements.txt` | Three Google libraries, without pinned versions. |
+| `tests/test_parsing.py` | Tests for the parsing and helper functions (see 7). |
+| `requirements.txt` | Three Google libraries, with pinned versions since 2.0.5. |
+| `.pylintrc` | Lets pylint find the Google libraries in `.venv`. |
 | `FSD.md`, `README.md`, `LICENSE` | Specification, user guide, licence. |
 
 `tdp.py` is organised in four parts:
 
-- **Parsing:** `parse_message` and `process_jsonl` turn the JSONL file into
-  `{"Timestamp", "Date/Time", "data": [records]}`.
-- **Google:** `get_credentials` handles a service account or OAuth.
-  `upload_to_drive` creates or updates the file, and `write_to_sheet`
-  writes the tab and then clears leftover cells.
-- **Config and logging:** `config_path` and `setup_logging`.
-- **`main`:** reads the options, then parse → optional local file →
-  dry-run exit, or credentials → Drive → Sheet. It returns 0, 1 or 2.
+- **Parsing:** `process_jsonl` turns the JSONL file into
+  `{"Timestamp", "Date/Time", "data": [records]}`. It calls `parse_line`
+  for each line, which calls `parse_message` for the message body.
+- **Google:** `get_credentials` handles a service account or OAuth, and
+  `load_token` and `save_token` handle the saved sign-in.
+  `upload_to_drive` creates or updates the file. `write_to_sheet` finds or
+  creates the tab (`open_tab`), writes it, and then clears the leftover
+  cells (`leftover_ranges`).
+- **Config and logging:** `parse_args`, `load_config`, `config_path`,
+  `setup_logging` and `check_settings`.
+- **The run:** `main` calls the above, then `read_input` →
+  `write_local_file` (optional) → dry-run exit, or `sign_in` → `publish`
+  (Drive, then Sheet). It returns 0, 1 or 2.
 
 ## 3. Data flow
 
@@ -91,7 +98,9 @@ Observations:
 ## 5. Strengths
 
 - **Small and readable.** It is one file with clear sections and no
-  framework.
+  framework. Since 2.0.5 the long functions are split up, and pylint
+  reports nothing. A few checks are turned off where the code is
+  deliberate, with comments saying why.
 - **Safe defaults.** `--dry-run` never contacts Google. Real credentials
   are kept outside the repository (`~/.tdp` since 2.0.0), and the program refuses to run with the
   placeholder credentials file.
@@ -147,7 +156,7 @@ default a trailing `(test)`, `(test 2)` and so on) are logged and left out.
 Nothing yet stops impossible values from reaching Drive and the Sheet when
 they come from a real-looking Source (see section 4). Possible fixes:
 
-- Range checks, such as -40 to 60 °C and 900 to 1100 hPa, that log and
+- Range checks (put off for now), such as -40 to 60 °C and 900 to 1100 hPa, that log and
   skip (or flag) values outside them.
 - Drop duplicate `Date/Time` + `Source` pairs.
 
@@ -209,12 +218,16 @@ Still open: the log is appended to forever and never rotated.
   sturdier.
 - The placeholder `spreadsheet_id = YOUR_SPREADSHEET_ID` isn't detected the
   way the placeholder credentials are, so it fails later with a 404.
-- The version is only in `tdp.py` (no `pyproject.toml`, no git tags), and
-  `requirements.txt` doesn't pin versions, so a future library release
-  could change behaviour without warning.
-- The uncommitted edits add `#` end-of-block markers and aligned `=` signs
-  in only some functions, so the file now mixes two styles. Pick one and
-  apply it throughout, or run a formatter.
+- There is no `pyproject.toml` and there are no git tags. The version is
+  set in `tdp.py` and repeated at the top of `FSD.md`, so both need
+  changing for each release.
+- Since 2.0.5 `requirements.txt` pins the three Google libraries, but not
+  the packages they pull in, which can still change between installs. New
+  releases, including security fixes, now arrive only when the pins are
+  changed.
+- Only some functions have `#` end-of-block markers and aligned `=` signs,
+  so the file mixes two styles. Pick one and apply it throughout, or run a
+  formatter.
 
 ## 7. Testing
 
@@ -247,9 +260,12 @@ rule, line endings, the `null` message warning) made each run fail, so the
 tests do catch changes in behaviour.
 
 Still not covered by automated tests: the Google functions
-(`get_credentials`, `upload_to_drive`, `write_to_sheet`). They were checked
-with fake services during development. `googleapiclient.http.HttpMock`
-could turn those checks into tests.
+(`get_credentials`, `upload_to_drive`, `write_to_sheet` and their helpers).
+They were checked with fake services during development. For 2.0.5, the old
+and new versions were run through 21 scenarios with a fake Google (failed
+uploads, expired sign-ins, bad input and so on) and behaved the same. Those
+checks are not in the repository; `googleapiclient.http.HttpMock` could
+turn them into tests.
 
 ## 8. Recommendations
 
@@ -257,14 +273,16 @@ could turn those checks into tests.
 | --- | --- |
 | Done | Handle the crash cases in 6.1 (fixed in 1.0.4 and 1.0.7) |
 | Done | Make the Sheet update safe from a failed write (6.2, fixed in 1.0.5) |
-| High | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
+| Deferred | Filter or flag out-of-range values (6.3; test messages filtered since 1.0.6) |
 | Done | `token.json` mode 0600 (2.0.1) and `drive.file` scope for OAuth (2.0.2) (6.6) |
 | Medium | Rename the top-level `Date/Time` and add a time zone (6.4) |
 | Done | Tests for the parsing functions (7, since 2.0.3) |
 | Medium | Add log rotation (6.5; log location fixed in 2.0.0) |
-| Low | Pin dependency versions; tag releases (`v1.0.2`) in git |
-| Low | Settle on one code style |
-| Low | Update the example in `FSD.md` to show `Timestamp` and the new top-level field |
+| Medium | Add tests for the Google functions (7) |
+| Done | Pin dependency versions (6.7, since 2.0.5) |
+| Low | Tag releases (such as `v2.0.5`) in git (6.7) |
+| Low | Settle on one code style (6.7) |
+| Done | Update `FSD.md`, including its example, to match the program (since 2.0.5) |
 
 ## 9. Running it on a schedule
 
