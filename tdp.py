@@ -19,6 +19,10 @@ the command line are used as given.
 
 # This code was written by Claude, it's 'pretty' but not really human readable
 
+# The Google libraries are imported where they are used, so that a dry run
+# works without them.
+# pylint: disable=import-outside-toplevel
+
 import argparse
 import configparser
 import io
@@ -30,7 +34,7 @@ import sys
 import time
 import types
 
-__version__ = "2.0.4"
+__version__ = "2.0.5"
 
 log = logging.getLogger("tdp")
 
@@ -135,6 +139,59 @@ def parse_message(message):
     return result
 #
 
+def parse_line(lineno, raw, radio_name, skip_source=None):
+    """Return the reformatted record for one line of the JSONL file.
+
+    Returns None, after logging why, if the line is to be left out.
+    """
+    try:
+        entry = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        log.error("Line %d: invalid JSON (%s): %s", lineno, exc, raw)
+        return None
+    if not isinstance(entry, dict):
+        log.error("Line %d: not a JSON object: %s", lineno, raw)
+        return None
+
+    name = entry.get("Radio Name")
+    if name != radio_name:
+        log.info(
+            "Line %d: skipped message from %r at %s: %r",
+            lineno, name, entry.get("Date/Time"), entry.get("Message"),
+        )
+        return None
+
+    message = entry.get("Message")
+    if not isinstance(message, str):
+        # Missing, null or not text: nothing to parse.
+        log.warning("Line %d: skipped message from %r at %s: "
+                    "Message is %s, not text",
+                    lineno, name, entry.get("Date/Time"),
+                    "missing" if "Message" not in entry else
+                    "null" if message is None else
+                    type(message).__name__)
+        return None
+
+    record = {
+        "Radio Name": name,
+        "Date/Time": entry.get("Date/Time"),
+        "Message": message,
+    }
+    parsed = parse_message(record["Message"])
+    source = parsed.get("Source", "")
+    if skip_source and skip_source.search(source):
+        log.info("Line %d: skipped test message from %r at %s",
+                 lineno, source, record["Date/Time"])
+        return None
+    #
+    missing = [k for k in PARSED_FIELDS if k not in parsed]
+    if missing:
+        log.warning("Line %d: fields not found in message: %s",
+                    lineno, ", ".join(missing))
+    record.update(parsed)
+    return record
+#
+
 def process_jsonl(path, radio_name, skip_source=None):
     """Read the JSONL file and return the reformatted records for radio_name.
 
@@ -147,52 +204,13 @@ def process_jsonl(path, radio_name, skip_source=None):
             raw = raw.strip()
             if not raw:
                 continue
-            try:
-                entry = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                log.error("Line %d: invalid JSON (%s): %s", lineno, exc, raw)
-                continue
-            if not isinstance(entry, dict):
-                log.error("Line %d: not a JSON object: %s", lineno, raw)
-                continue
-
-            name = entry.get("Radio Name")
-            if name != radio_name:
-                log.info(
-                    "Line %d: skipped message from %r at %s: %r",
-                    lineno, name, entry.get("Date/Time"), entry.get("Message"),
-                )
-                continue
-
-            message = entry.get("Message")
-            if not isinstance(message, str):
-                # Missing, null or not text: nothing to parse.
-                log.warning("Line %d: skipped message from %r at %s: "
-                            "Message is %s, not text",
-                            lineno, name, entry.get("Date/Time"),
-                            "missing" if "Message" not in entry else
-                            "null" if message is None else
-                            type(message).__name__)
-                continue
-
-            record = {
-                "Radio Name": name,
-                "Date/Time": entry.get("Date/Time"),
-                "Message": message,
-            }
-            parsed = parse_message(record["Message"])
-            source = parsed.get("Source", "")
-            if skip_source and skip_source.search(source):
-                log.info("Line %d: skipped test message from %r at %s",
-                         lineno, source, record["Date/Time"])
-                continue
             #
-            missing = [k for k in PARSED_FIELDS if k not in parsed]
-            if missing:
-                log.warning("Line %d: fields not found in message: %s",
-                            lineno, ", ".join(missing))
-            record.update(parsed)
-            records.append(record)
+            record = parse_line(lineno, raw, radio_name, skip_source)
+            if record is not None:
+                records.append(record)
+            #
+        #
+    #
 
     log.info("Kept %d message(s) from %r", len(records), radio_name)
     # When this file was made: Unix time and the same moment as local
@@ -261,6 +279,31 @@ def token_scopes(token_file):
 #
 
 
+def load_token(token_file, wanted):
+    """Load the saved OAuth sign-in, or return None if there is none or its
+    scopes are not the wanted ones."""
+    from google.oauth2.credentials import Credentials
+
+    if not token_file or not os.path.exists(token_file):
+        return None
+    #
+
+    make_private(token_file)
+    granted = token_scopes(token_file)
+    if granted is not None and granted != set(wanted):
+        # A token saved before 2.0.2 has full Drive access, or full_drive
+        # was changed after signing in. Sign in again with just the scopes
+        # wanted, so the new token has no more access than it needs.
+        log.warning("Saved sign-in in %s has scopes %s, not %s; "
+                    "signing in again", token_file,
+                    ", ".join(sorted(granted)), ", ".join(sorted(wanted)))
+        return None
+    #
+
+    return Credentials.from_authorized_user_file(token_file, wanted)
+#
+
+
 def get_credentials(credentials_file, token_file, oauth_port=8080,
                     full_drive=False):
     """Load Google credentials.
@@ -287,26 +330,10 @@ def get_credentials(credentials_file, token_file, oauth_port=8080,
 
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     wanted = oauth_scopes(full_drive)
-    creds = None
-    if token_file and os.path.exists(token_file):
-        make_private(token_file)
-        granted = token_scopes(token_file)
-        if granted is not None and granted != set(wanted):
-            # A token saved before 2.0.2 has full Drive access, or
-            # full_drive was changed after signing in. Sign in again with
-            # just the scopes wanted, so the new token has no more access
-            # than it needs.
-            log.warning("Saved sign-in in %s has scopes %s, not %s; "
-                        "signing in again", token_file,
-                        ", ".join(sorted(granted)), ", ".join(sorted(wanted)))
-        else:
-            creds = Credentials.from_authorized_user_file(token_file, wanted)
-        #
-    #
+    creds = load_token(token_file, wanted)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             try:
@@ -383,47 +410,36 @@ def column_letter(n):
     return letters
 
 
-def write_to_sheet(creds, spreadsheet_id, tab_name, records):
-    """Replace the contents of tab_name with the records.
+def open_tab(sheets, spreadsheet_id, tab_name):
+    """Find the tab, ignoring case, or create it.
 
-    The tab is matched ignoring case and created if missing. Row 1 is the
-    header. The new rows are written first, over the old ones; only then
-    are any cells left over from a longer (or wider) earlier run cleared.
-    So if a write fails, the tab still holds the previous data instead of
-    being left empty.
+    Returns its exact title and its grid properties (rowCount, columnCount).
     """
-    from googleapiclient.discovery import build
-
-    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
     meta = sheets.spreadsheets().get(
         spreadsheetId=spreadsheet_id,
         fields="sheets.properties(title,gridProperties)").execute()
-    props = [s["properties"] for s in meta.get("sheets", [])]
-    match = [p for p in props if p["title"].lower() == tab_name.lower()]
-    if match:
-        tab_name = match[0]["title"]
-        grid = match[0].get("gridProperties", {})
-    else:
-        reply = sheets.spreadsheets().batchUpdate(
-            spreadsheetId=spreadsheet_id,
-            body={"requests": [{"addSheet": {"properties": {"title": tab_name}}}]},
-        ).execute()
-        grid = (reply["replies"][0]["addSheet"]["properties"]
-                .get("gridProperties", {}))
-        log.info("Created sheet tab %r", tab_name)
+    for sheet in meta.get("sheets", []):
+        props = sheet["properties"]
+        if props["title"].lower() == tab_name.lower():
+            return props["title"], props.get("gridProperties", {})
+        #
     #
 
-    rng = "'" + tab_name.replace("'", "''") + "'"
-    rows = records_to_rows(records)
-    sheets.spreadsheets().values().update(
-        spreadsheetId=spreadsheet_id, range=rng + "!A1",
-        valueInputOption="RAW", body={"values": rows},
+    reply = sheets.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body={"requests": [{"addSheet": {"properties": {"title": tab_name}}}]},
     ).execute()
-    log.info("Wrote %d row(s) to sheet tab %r", len(rows) - 1, tab_name)
+    log.info("Created sheet tab %r", tab_name)
+    props = reply["replies"][0]["addSheet"]["properties"]
+    return tab_name, props.get("gridProperties", {})
+#
 
-    # Clear what the old data had beyond the new: rows below it, and
-    # columns to the right of it.
-    n_rows, n_cols = len(rows), len(SHEET_COLUMNS)
+
+def leftover_ranges(rng, grid, n_rows):
+    """Return the ranges of a tab that n_rows of new data do not cover: the
+    rows below them, and the columns to the right of them. rng is the
+    quoted tab name."""
+    n_cols = len(SHEET_COLUMNS)
     grid_rows = grid.get("rowCount", 0)
     grid_cols = grid.get("columnCount", 0)
     last_col = column_letter(max(grid_cols, n_cols))
@@ -437,6 +453,34 @@ def write_to_sheet(creds, spreadsheet_id, tab_name, records):
             f"{rng}!{column_letter(n_cols + 1)}1:{last_col}{n_rows}")
     #
 
+    return leftover
+#
+
+
+def write_to_sheet(creds, spreadsheet_id, tab_name, records):
+    """Replace the contents of tab_name with the records.
+
+    The tab is matched ignoring case and created if missing. Row 1 is the
+    header. The new rows are written first, over the old ones; only then
+    are any cells left over from a longer (or wider) earlier run cleared.
+    So if a write fails, the tab still holds the previous data instead of
+    being left empty.
+    """
+    from googleapiclient.discovery import build
+
+    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+    tab_name, grid = open_tab(sheets, spreadsheet_id, tab_name)
+
+    rng = "'" + tab_name.replace("'", "''") + "'"
+    rows = records_to_rows(records)
+    sheets.spreadsheets().values().update(
+        spreadsheetId=spreadsheet_id, range=rng + "!A1",
+        valueInputOption="RAW", body={"values": rows},
+    ).execute()
+    log.info("Wrote %d row(s) to sheet tab %r", len(rows) - 1, tab_name)
+
+    # Clear what the old data had beyond the new.
+    leftover = leftover_ranges(rng, grid, len(rows))
     if leftover:
         sheets.spreadsheets().values().batchClear(
             spreadsheetId=spreadsheet_id, body={"ranges": leftover},
@@ -469,6 +513,10 @@ def config_path(cfg, base_dir, section, option, fallback=""):
 #
 
 def setup_logging(cfg, base_dir):
+    """Log to the console and, if one is set, to the log file.
+
+    Returns False if the log file cannot be opened, else True.
+    """
     level    = getattr(logging, cfg.get("logging", "level", fallback="INFO").upper(), logging.INFO)
     fmt      = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     handlers = [logging.StreamHandler()]
@@ -620,10 +668,106 @@ def check_settings(cfg, args, base_dir, config_file):
     )
 #
 
+def read_input(opts):
+    """Read the input file. Returns the payload, or None after logging why."""
+    try:
+        return process_jsonl(opts.input_file, opts.radio_name, opts.skip_source)
+    except OSError as exc:
+        log.error("Cannot read %s: %s", opts.input_file, exc)
+    except UnicodeDecodeError as exc:
+        log.error("Cannot read %s: not UTF-8 text (%s)", opts.input_file, exc)
+    #
+
+    return None
+#
+
+def write_local_file(output_file, payload):
+    """Write the JSON to output_file. Returns False if that fails."""
+    try:
+        with open(output_file, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+        log.info("Wrote %s", output_file)
+    except OSError as exc:
+        log.error("Cannot write %s: %s", output_file, exc)
+        return False
+    #
+
+    return True
+#
+
+def sign_in(cfg, args, base_dir, opts):
+    """Get the Google credentials. Returns None, after logging why, if that
+    fails."""
+    credentials_file = args.credentials or config_path(
+        cfg, base_dir, "google", "credentials_file", "credentials.json")
+    token_file = config_path(cfg, base_dir, "google", "token_file", "token.json")
+    log.info("Using Google credentials from %s", credentials_file)
+
+    try:
+        return get_credentials(credentials_file, token_file, opts.oauth_port,
+                               opts.full_drive)
+    except (OSError, ValueError) as exc:
+        log.error("Cannot load Google credentials: %s", exc)
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Whatever the Google libraries raise: log it and exit with a code.
+        log.exception("Cannot load Google credentials")
+    #
+
+    return None
+#
+
+def publish(cfg, creds, opts, payload):
+    """Send the payload to Drive and the spreadsheet, if they are turned on.
+
+    If one fails, for whatever reason, the other is still tried. Returns
+    False if either failed.
+    """
+    ok = True
+
+    if opts.upload_drive:
+        try:
+            upload_to_drive(
+                creds, f"{opts.radio_name}.json", payload,
+                cfg.get("google", "drive_folder_id", fallback="").strip() or None,
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            if "storageQuotaExceeded" in str(exc):
+                log.error(
+                    "Drive upload failed: a service account cannot create files. "
+                    "Create '%s.json' yourself in a folder shared with the "
+                    "service account (it will then be updated), use a shared "
+                    "drive, or use an OAuth client in credentials.json.",
+                    opts.radio_name)
+            else:
+                log.exception("Drive upload failed")
+            #
+
+            ok = False
+        #
+    #
+
+    if opts.update_sheet:
+        try:
+            write_to_sheet(
+                creds,
+                opts.spreadsheet_id,
+                cfg.get("google", "sheet_tab", fallback="Waverider"),
+                payload["data"],
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("Spreadsheet update failed")
+            ok = False
+        #
+    #
+
+    return ok
+#
+
 # ------------------------------------------------------------------------------
 # This is the actual main routine, returns error numbers on failure
 # --[ main() ]------------------------------------------------------------------
 def main(argv=None):
+    """Run tdp and return its exit code: 0, 1 (a step failed) or 2 (bad config)."""
     args = parse_args(argv)
 
     loaded = load_config(args)
@@ -641,29 +785,17 @@ def main(argv=None):
         return 2
     #
 
-    try:
-        payload = process_jsonl(opts.input_file, opts.radio_name, opts.skip_source)
-    except OSError as exc:
-        log.error("Cannot read %s: %s", opts.input_file, exc)
-        return 1
-    except UnicodeDecodeError as exc:
-        log.error("Cannot read %s: not UTF-8 text (%s)", opts.input_file, exc)
+    payload = read_input(opts)
+    if payload is None:
         return 1
     #
 
     status = 0 if log_ok else 1
 
     output_file = config_path(cfg, base_dir, "output", "local_file")
-    if output_file:
-        try:
-            with open(output_file, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2, ensure_ascii=False)
-            log.info("Wrote %s", output_file)
-        except OSError as exc:
-            # Not fatal: still print or upload the data.
-            log.error("Cannot write %s: %s", output_file, exc)
-            status = 1
-        #
+    if output_file and not write_local_file(output_file, payload):
+        # Not fatal: still print or upload the data.
+        status = 1
     #
 
     if args.dry_run:
@@ -671,56 +803,13 @@ def main(argv=None):
         return status
     #
 
-    credentials_file = args.credentials or config_path(
-        cfg, base_dir, "google", "credentials_file", "credentials.json")
-    token_file = config_path(cfg, base_dir, "google", "token_file", "token.json")
-    log.info("Using Google credentials from %s", credentials_file)
-
-    try:
-        creds = get_credentials(credentials_file, token_file, opts.oauth_port,
-                                opts.full_drive)
-    except (OSError, ValueError) as exc:
-        log.error("Cannot load Google credentials: %s", exc)
-        return 1
-    except Exception:
-        log.exception("Cannot load Google credentials")
+    creds = sign_in(cfg, args, base_dir, opts)
+    if creds is None:
         return 1
     #
 
-    if opts.upload_drive:
-        try:
-            upload_to_drive(
-                creds, f"{opts.radio_name}.json", payload,
-                cfg.get("google", "drive_folder_id", fallback="").strip() or None,
-            )
-        except Exception as exc:
-            if "storageQuotaExceeded" in str(exc):
-                log.error(
-                    "Drive upload failed: a service account cannot create files. "
-                    "Create '%s.json' yourself in a folder shared with the "
-                    "service account (it will then be updated), use a shared "
-                    "drive, or use an OAuth client in credentials.json.",
-                    opts.radio_name)
-            else:
-                log.exception("Drive upload failed")
-            #
-
-            status = 1
-        #
-    #
-
-    if opts.update_sheet:
-        try:
-            write_to_sheet(
-                creds,
-                opts.spreadsheet_id,
-                cfg.get("google", "sheet_tab", fallback="Waverider"),
-                payload["data"],
-            )
-        except Exception:
-            log.exception("Spreadsheet update failed")
-            status = 1
-        #
+    if not publish(cfg, creds, opts, payload):
+        status = 1
     #
 
     return status

@@ -1,0 +1,7 @@
+[MAIN]
+# Lets a pylint installed outside the virtualenv find the Google libraries.
+init-hook=import glob, sys; sys.path.extend(glob.glob(".venv/lib/python3*/site-packages"))
+
+[TYPECHECK]
+# googleapiclient adds the API methods (files, spreadsheets) at run time.
+ignored-classes=Resource

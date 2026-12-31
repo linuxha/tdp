@@ -8,6 +8,11 @@ Run from the repository folder with either of:
 None of these tests contact Google or touch ~/.tdp.
 """
 
+# The test names say what they check, and setUp has to open the temporary
+# folder without "with"; addCleanup or tearDown removes it.
+# pylint: disable=missing-class-docstring,missing-function-docstring
+# pylint: disable=consider-using-with
+
 import configparser
 import io
 import json
@@ -22,7 +27,7 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-import tdp  # noqa: E402
+import tdp  # noqa: E402  pylint: disable=wrong-import-position
 
 RADIO = "Meshtastic 202e"
 
